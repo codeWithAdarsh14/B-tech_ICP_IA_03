@@ -36,7 +36,8 @@ export function AdminGuard({
     );
   }
 
-  const isAdmin = user.role === 'admin' || user.isAdmin === true;
+  const isAdmin =
+    String(user.role || '').toUpperCase() === 'ADMIN' || user.isAdmin === true;
   if (!isAdmin) {
     if (fallback) return fallback;
     return (

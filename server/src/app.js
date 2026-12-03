@@ -3,8 +3,11 @@ const helmet = require('helmet');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const env = require('./config/env');
+const authMiddleware = require('./middlewares/auth.middleware');
 const { createAuthRouter } = require('./routes/auth.routes');
 const adminRoutes = require('./routes/admin.routes');
+const { createLeaderboardRouter } = require('./routes/leaderboard.routes');
+const { createProfileStatsRouter } = require('./routes/profileStats.routes');
 const { notFoundHandler, errorHandler } = require('./middlewares/error.middleware');
 
 function createApp(options = {}) {
@@ -42,8 +45,28 @@ function createApp(options = {}) {
     });
   });
 
+  // Authentication & RBAC routes
   app.use('/api/v1/auth', createAuthRouter(options.rateLimitOverrides));
+
+  // Admin routes (both /api/v1/admin and /api/admin aliases for client compatibility)
   app.use('/api/v1/admin', adminRoutes);
+  app.use('/api/admin', adminRoutes);
+
+  // Leaderboards & Profile Statistics (Member 4) wired with shared Member 3 auth middlewares
+  const leaderboardRouter = createLeaderboardRouter({
+    express,
+    optionalAuthMiddleware: authMiddleware.optionalAuthMiddleware,
+  });
+  const profileStatsRouter = createProfileStatsRouter({
+    express,
+    optionalAuthMiddleware: authMiddleware.optionalAuthMiddleware,
+    authMiddleware,
+  });
+
+  app.use('/api/v1/leaderboards', leaderboardRouter);
+  app.use('/api/leaderboards', leaderboardRouter);
+  app.use('/api/v1/stats', profileStatsRouter);
+  app.use('/api/stats', profileStatsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -13,7 +13,10 @@ function notFoundHandler(req, res) {
 
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, _req, res, _next) {
-  if (err instanceof AppError) {
+  if (
+    err instanceof AppError ||
+    (Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 && typeof err?.code === 'string')
+  ) {
     return res.status(err.statusCode).json({
       success: false,
       error: {
