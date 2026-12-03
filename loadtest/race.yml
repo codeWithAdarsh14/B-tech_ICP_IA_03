@@ -1,0 +1,99 @@
+# Artillery Load Test Configuration for TypeRace
+# Run locally: npx artillery run loadtest/race.yml
+# Run against custom URL: npx artillery run --target http://localhost:5000 loadtest/race.yml
+
+config:
+  target: "http://localhost:5000"
+  phases:
+    - name: "Warmup"
+      duration: 15
+      arrivalRate: 2
+    - name: "Sustained race & leaderboard traffic"
+      duration: 30
+      arrivalRate: 5
+      rampTo: 10
+    - name: "Cooldown"
+      duration: 10
+      arrivalRate: 2
+  defaults:
+    headers:
+      Content-Type: "application/json"
+  variables:
+    sampleUserId:
+      - "seed_user_alice"
+      - "seed_user_bob"
+      - "seed_user_charlie"
+    roomMode:
+      - "public"
+  ensure:
+    thresholds:
+      - http.response_time.p95: 500
+      - http.response_time.p99: 1000
+    maxErrorRate: 1
+
+scenarios:
+  - name: "Leaderboards and Profile Analytics Read Flow"
+    weight: 4
+    flow:
+      - get:
+          url: "/api/leaderboards/daily?page=1&limit=20"
+          match:
+            - json: "$.success"
+              value: true
+      - think: 1
+      - get:
+          url: "/api/leaderboards/all-time?page=1&limit=20"
+          match:
+            - json: "$.success"
+              value: true
+      - think: 1
+      - get:
+          url: "/api/stats/profile/{{ sampleUserId }}"
+          match:
+            - json: "$.success"
+              value: true
+      - get:
+          url: "/api/stats/profile/{{ sampleUserId }}/heatmap?days=90"
+          match:
+            - json: "$.success"
+              value: true
+
+  - name: "Multiplayer Socket.IO Race Simulation"
+    weight: 6
+    engine: socketio
+    flow:
+      # Socket event names align with SPEC.md real-time handlers
+      # (server/src/realtime/rooms.handlers.js & race.handlers.js).
+      - emit:
+          channel: "room:join"
+          data:
+            mode: "{{ roomMode }}"
+            username: "loadtest_{{ $randomNumber(1000, 9999) }}"
+      - think: 2
+      - emit:
+          channel: "race:progress"
+          data:
+            progress: 25
+            wpm: 78
+            accuracy: 96.5
+      - think: 2
+      - emit:
+          channel: "race:progress"
+          data:
+            progress: 65
+            wpm: 84
+            accuracy: 97.1
+      - think: 2
+      - emit:
+          channel: "race:complete"
+          data:
+            progress: 100
+            wpm: 86
+            rawWpm: 90
+            accuracy: 97.4
+            wordsTyped: 45
+            durationMs: 31400
+      - think: 1
+      - emit:
+          channel: "room:leave"
+          data: {}

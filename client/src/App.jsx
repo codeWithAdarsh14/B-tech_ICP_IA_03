@@ -1,13 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Navbar } from './components/Navbar';
 import { useRace } from './hooks/useRace';
+import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AuthPage } from './pages/AuthPage';
+import { FlagReviewPage } from './pages/FlagReviewPage';
 import { HomePage } from './pages/HomePage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RacePage } from './pages/RacePage';
-import {
+import apiClient, {
   authApi,
   clearAuthSession,
   getStoredToken,
@@ -16,6 +18,7 @@ import {
 import { connectSocket, disconnectSocket, updateSocketAuth } from './socket';
 
 export function App() {
+  const navigate = useNavigate();
   const [user, setUser] = useState(() => getStoredUser());
   const [isAuthLoading, setIsAuthLoading] = useState(() => Boolean(getStoredToken()));
 
@@ -79,6 +82,14 @@ export function App() {
     autoConnect: Boolean(user && getStoredToken()),
   });
 
+  // Normalize admin flag across Member 1 (`ADMIN`) and Member 4 (`admin` / `isAdmin`)
+  const adminUser = useMemo(() => {
+    if (!user) return null;
+    const isAdmin =
+      user.isAdmin === true || user.role === 'admin' || user.role === 'ADMIN';
+    return isAdmin ? { ...user, isAdmin: true } : user;
+  }, [user]);
+
   return (
     <div className="tr-app-shell">
       <Navbar
@@ -134,9 +145,30 @@ export function App() {
             path="/auth"
             element={<AuthPage user={user} onAuthSuccess={handleAuthSuccess} />}
           />
-
-          {/* Member 4's Admin routes (`/admin` -> AdminDashboardPage, `/admin/flags` -> FlagReviewPage)
-              mount cleanly here once `feature/full-stack` is merged into main. */}
+          <Route
+            path="/admin"
+            element={
+              <AdminDashboardPage
+                user={adminUser}
+                isAuthLoading={isAuthLoading}
+                apiClient={apiClient}
+                onNavigateToFlags={() => navigate('/admin/flags')}
+                onNavigateHome={() => navigate('/')}
+              />
+            }
+          />
+          <Route
+            path="/admin/flags"
+            element={
+              <FlagReviewPage
+                user={adminUser}
+                isAuthLoading={isAuthLoading}
+                apiClient={apiClient}
+                onNavigateDashboard={() => navigate('/admin')}
+                onNavigateHome={() => navigate('/')}
+              />
+            }
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       )}
