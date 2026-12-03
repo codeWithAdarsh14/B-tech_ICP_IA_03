@@ -11,6 +11,7 @@ const jwt = require('jsonwebtoken');
 
 const { connectDB, disconnectDB } = require('../src/config/db');
 const { createApp } = require('../src/app');
+const authService = require('../src/services/auth.service');
 const User = require('../src/models/User');
 const GuestSession = require('../src/models/GuestSession');
 const RefreshToken = require('../src/models/RefreshToken');
@@ -369,6 +370,31 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         .get('/api/v1/auth/me')
         .set('Authorization', `Bearer ${accessToken}`);
       assert.equal(meAfterLogout.status, 401);
+    });
+
+    it('invalidates the access token for a single logged-out session', async () => {
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        username: 'SingleLogout',
+        email: 'single-logout@example.com',
+        password: 'Password123',
+      });
+      const { accessToken, refreshToken } = reg.body.data;
+
+      const logout = await request(app)
+        .post('/api/v1/auth/logout')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ refreshToken });
+      assert.equal(logout.status, 200);
+
+      const protectedRequest = await request(app)
+        .get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${accessToken}`);
+      assert.equal(protectedRequest.status, 401);
+      assert.equal(protectedRequest.body.error.code, 'TOKEN_REVOKED');
+      await assert.rejects(
+        authService.verifyAccessToken(accessToken, { checkDatabase: false }),
+        (error) => error.code === 'TOKEN_REVOKED'
+      );
     });
   });
 

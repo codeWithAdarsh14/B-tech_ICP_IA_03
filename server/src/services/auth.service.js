@@ -38,9 +38,10 @@ function extractBearerToken(authHeader) {
   return parts[1];
 }
 
-function signAccessTokenForUser(user) {
+function signAccessTokenForUser(user, familyId) {
   const payload = {
     sub: user._id.toString(),
+    sid: familyId,
     username: user.username,
     role: user.role,
     isGuest: false,
@@ -114,8 +115,8 @@ async function createRefreshSession(user, { familyId = generateUUID(), parentTok
 }
 
 async function issueAuthTokensForUser(user, meta = {}) {
-  const accessToken = signAccessTokenForUser(user);
-  const refreshSession = await createRefreshSession(user, { meta });
+  const refreshSession = await createRefreshSession(user, { familyId: generateUUID(), meta });
+  const accessToken = signAccessTokenForUser(user, refreshSession.familyId);
 
   return {
     accessToken,
@@ -417,7 +418,7 @@ async function refreshAuthSession({ refreshToken, meta = {} }) {
     );
   }
 
-  const accessToken = signAccessTokenForUser(user);
+  const accessToken = signAccessTokenForUser(user, existingRecord.familyId);
 
   return {
     user: user.toSafeJSON(),
@@ -648,7 +649,7 @@ async function changePassword({ userId, currentPassword, newPassword, meta = {} 
   };
 }
 
-async function verifyAccessToken(token, { checkDatabase = true } = {}) {
+async function verifyAccessToken(token) {
   if (!token || typeof token !== 'string') {
     throw new UnauthorizedError('Authentication token is required', 'TOKEN_MISSING');
   }
@@ -671,19 +672,6 @@ async function verifyAccessToken(token, { checkDatabase = true } = {}) {
   }
 
   if (decoded.role === ROLES.GUEST) {
-    if (!checkDatabase) {
-      return {
-        id: decoded.sub,
-        userId: decoded.sub,
-        guestId: decoded.sub,
-        sessionId: decoded.sessionId || decoded.sub,
-        username: decoded.username,
-        role: ROLES.GUEST,
-        isGuest: true,
-        isBanned: false,
-      };
-    }
-
     const guestSession = await GuestSession.findOne({ guestId: decoded.sub });
     if (!guestSession) {
       throw new UnauthorizedError('Guest session not found', 'GUEST_SESSION_INVALID');
@@ -713,18 +701,6 @@ async function verifyAccessToken(token, { checkDatabase = true } = {}) {
     };
   }
 
-  if (!checkDatabase) {
-    return {
-      id: decoded.sub,
-      userId: decoded.sub,
-      username: decoded.username,
-      role: decoded.role,
-      isGuest: false,
-      isBanned: false,
-      tokenVersion: decoded.tv ?? 0,
-    };
-  }
-
   const user = await User.findById(decoded.sub).select('+tokenVersion');
   if (!user) {
     throw new UnauthorizedError('User account no longer exists', 'USER_NOT_FOUND');
@@ -737,6 +713,19 @@ async function verifyAccessToken(token, { checkDatabase = true } = {}) {
 
   if ((user.tokenVersion ?? 0) !== (decoded.tv ?? 0)) {
     throw new UnauthorizedError('Access token has been invalidated', 'TOKEN_REVOKED');
+  }
+
+  if (typeof decoded.sid !== 'string' || !decoded.sid) {
+    throw new UnauthorizedError('Access token is not bound to an active session', 'TOKEN_REVOKED');
+  }
+  const activeSession = await RefreshToken.exists({
+    userId: user._id,
+    familyId: decoded.sid,
+    isRevoked: false,
+    expiresAt: { $gt: new Date() },
+  });
+  if (!activeSession) {
+    throw new UnauthorizedError('Access token session has been revoked', 'TOKEN_REVOKED');
   }
 
   return {

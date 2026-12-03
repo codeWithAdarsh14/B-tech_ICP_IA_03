@@ -138,7 +138,7 @@ io.on('connection', (socket) => {
 ## 4. Security Controls Implemented
 
 - **Passwords**: Hashed with bcrypt (`BCRYPT_SALT_ROUNDS`, default `12`) and constant-time dummy comparison on unknown accounts.
-- **Short-lived Access Tokens**: Default `15m` JWTs validated against `tokenVersion` and live account status (`ACTIVE` / not banned / not suspended).
+- **Short-lived Access Tokens**: Default `15m` JWTs validated against their active refresh-session family, `tokenVersion`, and live account status (`ACTIVE` / not banned / not suspended). Single-session logout invalidates that session's access token immediately.
 - **Refresh Token Rotation & Reuse Detection**: Raw refresh tokens are never persisted; only SHA-256 digests are stored with a `familyId`. Replay of a rotated/revoked token revokes the entire session family atomically.
 - **Password Reset Tokens**: Stored exclusively as SHA-256 hashes with short expiration (`15m` default); reset invalidates all active sessions.
 - **Cookie & CSRF Protection**: Refresh tokens are issued in `HttpOnly`, `SameSite` cookies scoped to `/api/v1/auth`. Cookie-authenticated `/refresh` and `/logout` validate `X-CSRF-Token` against the CSRF cookie using constant-time comparison.
