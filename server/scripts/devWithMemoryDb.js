@@ -1,10 +1,12 @@
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 async function startLocalDev() {
-  if (!process.env.MONGO_URI) {
+  if (!process.env.USE_REAL_MONGO) {
     const mongoServer = await MongoMemoryServer.create();
-    process.env.MONGO_URI = mongoServer.getUri();
-    console.log(`[TypeRace Dev] Started local in-memory MongoDB at ${process.env.MONGO_URI}`);
+    const memoryUri = `${mongoServer.getUri()}typerace`;
+    process.env.MONGODB_URI = memoryUri;
+    process.env.MONGO_URI = memoryUri;
+    console.log(`[TypeRace Dev] Started local in-memory MongoDB at ${memoryUri}`);
 
     const cleanup = async () => {
       await mongoServer.stop();
