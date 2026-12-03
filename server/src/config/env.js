@@ -139,7 +139,7 @@ function createEnv(sourceEnv = process.env) {
     nodeEnv,
     isProduction,
     isTest,
-    port: parsePositiveInt(sourceEnv.PORT, 5000),
+    port: parsePositiveInt(sourceEnv.PORT, 5001),
     // MONGODB_URI is documented; retain MONGO_URI for existing deployments.
     mongoUri: sourceEnv.MONGODB_URI || sourceEnv.MONGO_URI || '',
     mongoDnsServers: (sourceEnv.MONGODB_DNS_SERVERS || '')

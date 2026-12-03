@@ -1,9 +1,9 @@
 # Artillery Load Test Configuration for TypeRace
 # Run locally: npx artillery run loadtest/race.yml
-# Run against custom URL: npx artillery run --target http://localhost:5000 loadtest/race.yml
+# Run against custom URL: npx artillery run --target http://localhost:5001 loadtest/race.yml
 
 config:
-  target: "http://localhost:5000"
+  target: "http://localhost:5001"
   phases:
     - name: "Warmup"
       duration: 15

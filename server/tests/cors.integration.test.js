@@ -115,7 +115,6 @@ test('Socket.IO CORS allows localhost:5174 and rejects disallowed origins', asyn
   assert.equal(guestRes.headers['access-control-allow-origin'], 'http://localhost:5174');
   const guestToken = guestRes.body.data.accessToken;
 
-  // Allowed origin: http://localhost:5174
   const allowedSocket = ioClient(serverUrl, {
     transports: ['polling'],
     withCredentials: true,
@@ -130,7 +129,6 @@ test('Socket.IO CORS allows localhost:5174 and rejects disallowed origins', asyn
   });
   allowedSocket.disconnect();
 
-  // Disallowed origin: https://evil.example.com
   const rejectedSocket = ioClient(serverUrl, {
     transports: ['polling'],
     withCredentials: true,
@@ -146,4 +144,16 @@ test('Socket.IO CORS allows localhost:5174 and rejects disallowed origins', asyn
     })
   );
   rejectedSocket.disconnect();
+});
+
+test('Default backend port resolves to 5001 when PORT is unset', () => {
+  const prevPort = process.env.PORT;
+  delete process.env.PORT;
+  delete require.cache[require.resolve('../src/config/env')];
+  const freshEnv = require('../src/config/env');
+  assert.equal(freshEnv.port, 5001);
+  if (prevPort !== undefined) {
+    process.env.PORT = prevPort;
+  }
+  delete require.cache[require.resolve('../src/config/env')];
 });

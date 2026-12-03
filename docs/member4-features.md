@@ -272,13 +272,13 @@ Behavior:
 
 File: `loadtest/race.yml`
 
-Run with Artillery once the server is running on port `5000`:
+Run with Artillery once the server is running on port `5001`:
 ```bash
 npx artillery run loadtest/race.yml
 ```
 Target a different host/port:
 ```bash
-npx artillery run --target http://localhost:5000 loadtest/race.yml
+npx artillery run --target http://localhost:5001 loadtest/race.yml
 ```
 Configuration summary:
 - Phases: 15s warmup (`2` req/s), 30s sustained (`5 -> 10` req/s), 10s cooldown (`2` req/s).
