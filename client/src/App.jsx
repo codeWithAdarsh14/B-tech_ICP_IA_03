@@ -1,73 +1,166 @@
-import React, { useMemo, useState } from 'react';
-import { createAdminApi } from './services/adminApi';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navbar } from './components/Navbar';
+import { useRace } from './hooks/useRace';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { AuthPage } from './pages/AuthPage';
 import { FlagReviewPage } from './pages/FlagReviewPage';
-
-const DEV_ADMIN_USER = {
-  _id: 'seed_admin_mod',
-  username: 'admin_mod',
-  displayName: 'Seed Moderator',
-  role: 'admin',
-  isAdmin: true,
-};
+import { HomePage } from './pages/HomePage';
+import { LeaderboardPage } from './pages/LeaderboardPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { RacePage } from './pages/RacePage';
+import {
+  authApi,
+  clearAuthSession,
+  getStoredToken,
+  getStoredUser,
+} from './services/apiClient';
+import { connectSocket, disconnectSocket, updateSocketAuth } from './socket';
 
 export function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const navigate = useNavigate();
+  const [user, setUser] = useState(() => getStoredUser());
+  const [isAuthLoading, setIsAuthLoading] = useState(() => Boolean(getStoredToken()));
 
-  const adminApi = useMemo(
-    () =>
-      createAdminApi({
-        getToken: () =>
-          (typeof window !== 'undefined' && window.localStorage.getItem('token')) ||
-          'dev-admin-preview-token',
-      }),
-    []
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      setIsAuthLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const currentUser = await authApi.getMe();
+        if (!cancelled) {
+          setUser(currentUser);
+          connectSocket(getStoredToken());
+        }
+      } catch (_err) {
+        if (!cancelled) {
+          clearAuthSession();
+          setUser(null);
+          disconnectSocket();
+        }
+      } finally {
+        if (!cancelled) {
+          setIsAuthLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleAuthSuccess = useCallback((nextUser, nextToken) => {
+    setUser(nextUser || getStoredUser());
+    updateSocketAuth(nextToken || getStoredToken());
+    connectSocket(nextToken || getStoredToken());
+  }, []);
+
+  const handleStartGuest = useCallback(
+    async (username) => {
+      const data = await authApi.createGuest(username);
+      handleAuthSuccess(data.user, data.accessToken);
+      return data.user;
+    },
+    [handleAuthSuccess]
   );
 
-  return (
-    <div>
-      <nav
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '12px 20px',
-          background: '#162032',
-          borderBottom: '1px solid #334155',
-          color: '#f8fafc',
-        }}
-      >
-        <strong>TypeRace Admin Portal</strong>
-        <div style={{ display: 'flex', gap: '8px' }}>
-          <button
-            type="button"
-            className={`tr-btn tr-btn-sm ${activeTab === 'dashboard' ? 'tr-btn-primary' : 'tr-btn-secondary'}`}
-            onClick={() => setActiveTab('dashboard')}
-          >
-            Admin Dashboard
-          </button>
-          <button
-            type="button"
-            className={`tr-btn tr-btn-sm ${activeTab === 'flags' ? 'tr-btn-primary' : 'tr-btn-secondary'}`}
-            onClick={() => setActiveTab('flags')}
-          >
-            Flag Review
-          </button>
-        </div>
-      </nav>
+  const handleLogout = useCallback(async () => {
+    await authApi.logout();
+    setUser(null);
+    updateSocketAuth(null);
+    disconnectSocket();
+  }, []);
 
-      {activeTab === 'dashboard' ? (
-        <AdminDashboardPage
-          user={DEV_ADMIN_USER}
-          adminApi={adminApi}
-          onNavigateToFlags={() => setActiveTab('flags')}
-        />
+  const raceController = useRace({
+    user,
+    autoConnect: Boolean(user && getStoredToken()),
+  });
+
+  return (
+    <div className="tr-app-shell">
+      <Navbar
+        user={user}
+        connectionStatus={raceController.connectionStatus}
+        activeRoomCode={raceController.room?.code || null}
+        onLogout={handleLogout}
+      />
+
+      {isAuthLoading ? (
+        <main className="tr-page">
+          <div className="tr-card tr-state-box" role="status">
+            <div className="tr-spinner" aria-hidden="true" />
+            <p className="tr-muted">Restoring your TypeRace session...</p>
+          </div>
+        </main>
       ) : (
-        <FlagReviewPage
-          user={DEV_ADMIN_USER}
-          adminApi={adminApi}
-          onNavigateDashboard={() => setActiveTab('dashboard')}
-        />
+        <Routes>
+          <Route
+            path="/"
+            element={
+              <HomePage
+                user={user}
+                raceController={raceController}
+                onStartGuest={handleStartGuest}
+              />
+            }
+          />
+          <Route
+            path="/race"
+            element={
+              <RacePage
+                user={user}
+                raceController={raceController}
+                onStartGuest={handleStartGuest}
+              />
+            }
+          />
+          <Route
+            path="/race/:roomCode"
+            element={
+              <RacePage
+                user={user}
+                raceController={raceController}
+                onStartGuest={handleStartGuest}
+              />
+            }
+          />
+          <Route path="/leaderboard" element={<LeaderboardPage user={user} />} />
+          <Route path="/profile" element={<ProfilePage user={user} />} />
+          <Route path="/profile/:userId" element={<ProfilePage user={user} />} />
+          <Route
+            path="/auth"
+            element={<AuthPage user={user} onAuthSuccess={handleAuthSuccess} />}
+          />
+          <Route
+            path="/admin"
+            element={
+              <AdminDashboardPage
+                user={user}
+                isAuthLoading={isAuthLoading}
+                onNavigateToFlags={() => navigate('/admin/flags')}
+                onNavigateHome={() => navigate('/')}
+              />
+            }
+          />
+          <Route
+            path="/admin/flags"
+            element={
+              <FlagReviewPage
+                user={user}
+                isAuthLoading={isAuthLoading}
+                onNavigateDashboard={() => navigate('/admin')}
+                onNavigateHome={() => navigate('/')}
+              />
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
       )}
     </div>
   );
