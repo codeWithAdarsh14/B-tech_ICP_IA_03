@@ -639,6 +639,48 @@ select {
   background: var(--tr-warning);
 }
 
+.tr-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tr-lobby-card__actions {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--tr-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.tr-lobby-card__ready-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tr-go-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  color: #86efac;
+  font-size: 1.05rem;
+}
+
+.tr-go-banner strong {
+  font-size: 1.35rem;
+  letter-spacing: 0.08em;
+}
+
 /* Countdown */
 .tr-countdown {
   display: flex;

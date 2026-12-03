@@ -38,16 +38,34 @@ export function RacePage({
     race,
     racePhase,
     countdownMsLeft,
+    goBannerActive,
     racers,
     results,
     isJoiningRoom,
+    isTogglingReady,
     clockSync,
     quickMatch,
     joinRoom,
+    setReady,
+    retryConnection,
     leaveRoom,
     sendKeyBatch,
     sendTelemetry,
   } = raceController;
+
+  const selfRacer = useMemo(
+    () => racers.find((r) => r.isSelf) || null,
+    [racers]
+  );
+  const connectedRacers = useMemo(
+    () => racers.filter((r) => r.connected !== false),
+    [racers]
+  );
+  const readyCount = useMemo(
+    () => connectedRacers.filter((r) => r.ready).length,
+    [connectedRacers]
+  );
+  const isSelfReady = Boolean(selfRacer?.ready);
 
   const isTypingEnabled = racePhase === 'racing';
   const isFinished = racePhase === 'finished';
@@ -209,16 +227,27 @@ export function RacePage({
       {bannerError && (
         <div className="tr-banner tr-banner--error" role="alert">
           <span>{bannerError}</span>
-          <button
-            type="button"
-            className="tr-btn tr-btn-sm tr-btn-secondary"
-            onClick={() => {
-              setLocalError(null);
-              clearSocketError();
-            }}
-          >
-            Dismiss
-          </button>
+          <div className="tr-banner__actions">
+            {connectionStatus === 'disconnected' && (
+              <button
+                type="button"
+                className="tr-btn tr-btn-sm tr-btn-primary"
+                onClick={retryConnection}
+              >
+                Retry Connection
+              </button>
+            )}
+            <button
+              type="button"
+              className="tr-btn tr-btn-sm tr-btn-secondary"
+              onClick={() => {
+                setLocalError(null);
+                clearSocketError();
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -269,8 +298,8 @@ export function RacePage({
               <h2>Waiting for Racers ({racers.length}/{room.maxRacers})</h2>
               <p className="tr-muted">
                 {room.mode === 'public'
-                  ? 'Race begins automatically when the room fills or after the 10s matchmaking countdown.'
-                  : 'Share the room code below. Race starts automatically when all slots fill.'}
+                  ? 'Click Ready to start once 2+ racers are ready, or wait for matchmaking.'
+                  : 'Share the room code below. All connected racers must click Ready (min 2 players) to start the 5-second countdown.'}
               </p>
             </div>
 
@@ -302,11 +331,51 @@ export function RacePage({
                   {racer.isSelf && <span className="tr-badge tr-badge--self">YOU</span>}
                   {racer.isHost && <span className="tr-badge tr-badge--host">HOST</span>}
                 </div>
-                <span className="tr-muted">
-                  {racer.connected ? 'Ready' : 'Reconnecting...'}
+                <span
+                  className={`tr-badge ${
+                    !racer.connected
+                      ? 'tr-badge--warn'
+                      : racer.ready
+                        ? 'tr-badge--done'
+                        : 'tr-badge--muted'
+                  }`}
+                >
+                  {!racer.connected
+                    ? 'Reconnecting...'
+                    : racer.ready
+                      ? 'Ready'
+                      : 'Not Ready'}
                 </span>
               </div>
             ))}
+          </div>
+
+          <div className="tr-lobby-card__actions">
+            <div className="tr-lobby-card__ready-summary">
+              <strong>
+                {readyCount}/{connectedRacers.length} Ready
+              </strong>
+              <span className="tr-muted">
+                {connectedRacers.length < 2
+                  ? 'Waiting for at least 2 players to join...'
+                  : readyCount === connectedRacers.length
+                    ? 'All players ready! Starting synchronized countdown...'
+                    : 'Waiting for all players to click Ready.'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              className={`tr-btn tr-btn-lg ${isSelfReady ? 'tr-btn-secondary' : 'tr-btn-primary'}`}
+              onClick={() => setReady(!isSelfReady)}
+              disabled={isTogglingReady || connectionStatus !== 'connected'}
+            >
+              {isTogglingReady
+                ? 'Updating...'
+                : isSelfReady
+                  ? 'Cancel Ready'
+                  : 'Ready'}
+            </button>
           </div>
         </section>
       )}
@@ -320,6 +389,13 @@ export function RacePage({
               rttMs={clockSync.rttMs}
               isSynced={clockSync.isSynced}
             />
+          )}
+
+          {racePhase === 'racing' && goBannerActive && (
+            <div className="tr-go-banner" role="status" aria-live="assertive">
+              <strong>GO!</strong>
+              <span>Race started — start typing now!</span>
+            </div>
           )}
 
           <Track

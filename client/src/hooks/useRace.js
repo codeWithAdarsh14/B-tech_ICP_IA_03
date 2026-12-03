@@ -25,13 +25,16 @@ export function useRace({ user = null, autoConnect = false } = {}) {
   const [race, setRace] = useState(null);
   const [racePhase, setRacePhase] = useState('idle'); // 'idle' | 'lobby' | 'countdown' | 'racing' | 'finished'
   const [countdownMsLeft, setCountdownMsLeft] = useState(0);
+  const [goBannerActive, setGoBannerActive] = useState(false);
   const [progressByUser, setProgressByUser] = useState({});
   const [resultsPayload, setResultsPayload] = useState(null);
   const [isJoiningRoom, setIsJoiningRoom] = useState(false);
+  const [isTogglingReady, setIsTogglingReady] = useState(false);
 
   const pendingBatchesRef = useRef([]);
   const flushingQueueRef = useRef(false);
   const activeRaceIdRef = useRef(null);
+  const goBannerTimerRef = useRef(null);
 
   const {
     offsetMs,
@@ -153,10 +156,26 @@ export function useRace({ user = null, autoConnect = false } = {}) {
         return next;
       });
 
-      if (roomState.status === 'waiting') {
-        setRacePhase((prevPhase) =>
-          prevPhase === 'idle' || prevPhase === 'lobby' ? 'lobby' : prevPhase
-        );
+      if (roomState.status === 'waiting' || roomState.status === 'ready') {
+        setRacePhase((prevPhase) => {
+          if (prevPhase === 'countdown') {
+            setRace(null);
+            setCountdownMsLeft(0);
+            return 'lobby';
+          }
+          return prevPhase === 'idle' || prevPhase === 'lobby' ? 'lobby' : prevPhase;
+        });
+      }
+    };
+
+    const handleRaceCancelled = (payload = {}) => {
+      pendingBatchesRef.current = [];
+      setRace(null);
+      setCountdownMsLeft(0);
+      setGoBannerActive(false);
+      setRacePhase('lobby');
+      if (payload && payload.reason) {
+        setSocketError(payload.reason);
       }
     };
 
@@ -269,6 +288,7 @@ export function useRace({ user = null, autoConnect = false } = {}) {
     socket.on('connect_error', handleConnectError);
     socket.on('room:state', handleRoomState);
     socket.on('race:start', handleRaceStart);
+    socket.on('race:cancelled', handleRaceCancelled);
     socket.on('race:progress', handleRaceProgress);
     socket.on('race:result', handleRaceResult);
 
@@ -285,6 +305,7 @@ export function useRace({ user = null, autoConnect = false } = {}) {
       socket.off('connect_error', handleConnectError);
       socket.off('room:state', handleRoomState);
       socket.off('race:start', handleRaceStart);
+      socket.off('race:cancelled', handleRaceCancelled);
       socket.off('race:progress', handleRaceProgress);
       socket.off('race:result', handleRaceResult);
 
@@ -306,6 +327,14 @@ export function useRace({ user = null, autoConnect = false } = {}) {
       setCountdownMsLeft(remaining);
       if (remaining <= 0) {
         setRacePhase('racing');
+        setGoBannerActive(true);
+        if (goBannerTimerRef.current) {
+          clearTimeout(goBannerTimerRef.current);
+        }
+        goBannerTimerRef.current = setTimeout(() => {
+          setGoBannerActive(false);
+          goBannerTimerRef.current = null;
+        }, 1000);
       }
     };
 
@@ -421,6 +450,50 @@ export function useRace({ user = null, autoConnect = false } = {}) {
     [ensureConnected]
   );
 
+  const setReady = useCallback(
+    async (ready = true) => {
+      if (!room?.code) {
+        throw new Error('Join a room first.');
+      }
+      setIsTogglingReady(true);
+      setSocketError(null);
+      try {
+        await ensureConnected();
+        const ack = await emitWithAck('room:ready', {
+          code: room.code,
+          ready: Boolean(ready),
+        });
+        if (ack && ack.room) {
+          setRoom(ack.room);
+        }
+        return ack;
+      } catch (err) {
+        setSocketError(err.message || 'Failed to update readiness.');
+        throw err;
+      } finally {
+        setIsTogglingReady(false);
+      }
+    },
+    [ensureConnected, room?.code]
+  );
+
+  const retryConnection = useCallback(async () => {
+    setSocketError(null);
+    setConnectionStatus('connecting');
+    try {
+      await ensureConnected();
+      if (room?.code) {
+        const ack = await emitWithAck('room:join', { code: room.code });
+        if (ack && ack.room) {
+          setRoom(ack.room);
+        }
+      }
+    } catch (err) {
+      setConnectionStatus('disconnected');
+      setSocketError(err.message || 'Unable to reconnect to race server.');
+    }
+  }, [ensureConnected, room?.code]);
+
   const leaveRoom = useCallback(
     async (codeOverride = null) => {
       const code = codeOverride || room?.code;
@@ -498,6 +571,7 @@ export function useRace({ user = null, autoConnect = false } = {}) {
         userId: uid,
         username: r.username || live.username || 'Player',
         connected: r.connected !== undefined ? Boolean(r.connected) : true,
+        ready: Boolean(r.ready),
         isHost: room?.hostId ? String(room.hostId) === uid : false,
         isSelf: currentUserId ? currentUserId === uid : false,
         progress: live.progress ?? 0,
@@ -542,9 +616,11 @@ export function useRace({ user = null, autoConnect = false } = {}) {
     race,
     racePhase,
     countdownMsLeft,
+    goBannerActive,
     racers,
     results: resultsPayload,
     isJoiningRoom,
+    isTogglingReady,
     clockSync: {
       offsetMs,
       rttMs,
@@ -555,6 +631,8 @@ export function useRace({ user = null, autoConnect = false } = {}) {
     quickMatch,
     createPrivateRoom,
     joinRoom,
+    setReady,
+    retryConnection,
     leaveRoom,
     sendKeyBatch,
     sendTelemetry,
