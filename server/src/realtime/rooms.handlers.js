@@ -14,7 +14,23 @@ const respond = (ack, payload) => {
 };
 
 const registerRoomHandlers = (io, socket, options = {}) => {
-  const { onMatchmakingReady } = options;
+  const { onMatchmakingReady, onCountdownCancelled, getActiveRaceSnapshot } = options;
+
+  const emitSnapshotIfActive = (roomCode) => {
+    if (typeof getActiveRaceSnapshot !== 'function' || !roomCode) {
+      return;
+    }
+    const snapshot = getActiveRaceSnapshot(roomCode);
+    if (!snapshot) {
+      return;
+    }
+    if (snapshot.raceStart) {
+      socket.emit('race:start', snapshot.raceStart);
+    }
+    if (snapshot.raceProgress && Array.isArray(snapshot.raceProgress.racers)) {
+      socket.emit('race:progress', snapshot.raceProgress);
+    }
+  };
 
   const syncReconnectedRooms = async () => {
     if (!socket.user) {
@@ -25,6 +41,9 @@ const registerRoomHandlers = (io, socket, options = {}) => {
       for (const roomState of rooms) {
         socket.join(roomState.code);
         emitRoomState(io, roomState);
+        if (roomState.status === 'countdown' || roomState.status === 'racing') {
+          emitSnapshotIfActive(roomState.code);
+        }
       }
     } catch (_err) {
       return;
@@ -79,6 +98,31 @@ const registerRoomHandlers = (io, socket, options = {}) => {
 
       socket.join(result.room.code);
       emitRoomState(io, result.room);
+      if (result.reconnected && (result.room.status === 'countdown' || result.room.status === 'racing')) {
+        emitSnapshotIfActive(result.room.code);
+      }
+      respond(ack, { ok: true, ...result });
+    } catch (err) {
+      respond(ack, { ok: false, error: err.message });
+    }
+  });
+
+  socket.on('room:ready', async (payload = {}, ack) => {
+    try {
+      const code = payload && (payload.code || payload.roomCode);
+      const ready = payload && payload.ready !== undefined ? Boolean(payload.ready) : true;
+      const result = await roomManager.setRacerReady({
+        code,
+        user: socket.user,
+        ready,
+        onMatchmakingReady,
+        onCountdownCancelled,
+      });
+
+      if (result.room && result.room.code) {
+        socket.join(result.room.code);
+        emitRoomState(io, result.room);
+      }
       respond(ack, { ok: true, ...result });
     } catch (err) {
       respond(ack, { ok: false, error: err.message });
@@ -91,6 +135,7 @@ const registerRoomHandlers = (io, socket, options = {}) => {
       const roomState = await roomManager.leaveRoom({
         code,
         user: socket.user,
+        onCountdownCancelled,
       });
 
       if (roomState && roomState.code) {
@@ -113,6 +158,7 @@ const registerRoomHandlers = (io, socket, options = {}) => {
       await roomManager.handleDisconnect({
         user: socket.user,
         onRoomUpdated: (roomState) => emitRoomState(io, roomState),
+        onCountdownCancelled,
         onGraceExpired: (roomState) => {
           if (roomState) {
             emitRoomState(io, roomState);
