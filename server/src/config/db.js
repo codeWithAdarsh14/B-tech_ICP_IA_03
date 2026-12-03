@@ -1,18 +1,52 @@
 const mongoose = require('mongoose');
 const env = require('./env');
 
+let connectionPromise = null;
+
+mongoose.connection.on('connected', () => {
+  const databaseName = mongoose.connection.name || 'configured database';
+  console.info(`[Database] Connected to ${databaseName}.`);
+});
+
+mongoose.connection.on('disconnected', () => {
+  console.warn('[Database] MongoDB connection was closed.');
+});
+
+mongoose.connection.on('error', (error) => {
+  // Do not print the driver error: some errors include connection details.
+  console.error(`[Database] MongoDB connection error (${error?.name || 'Error'}).`);
+});
+
 /**
  * Connect to MongoDB using the configured URI.
  * @param {string} [uri] - Optional override URI (used in tests/scripts).
+ * @param {object} [options] - Mongoose connection options (e.g. test timeouts).
  * @returns {Promise<typeof mongoose>}
  */
-async function connectDB(uri = env.mongoUri) {
-  if (!uri) {
-    throw new Error('MONGO_URI is not configured.');
+function connectDB(uri = env.mongoUri, options = {}) {
+  if (typeof uri !== 'string' || !uri.trim()) {
+    return Promise.reject(new Error('MONGO_URI is not configured.'));
   }
 
+  if (mongoose.connection.readyState === 1) return Promise.resolve(mongoose);
+  if (connectionPromise) return connectionPromise;
+
   mongoose.set('strictQuery', true);
-  return mongoose.connect(uri);
+  connectionPromise = mongoose
+    .connect(uri, options)
+    .then(() => mongoose)
+    .catch(async (error) => {
+      await mongoose.disconnect().catch(() => {});
+      const errorType = error && error.name ? error.name : 'Error';
+      throw new Error(
+        `MongoDB connection failed (${errorType}). Check MONGO_URI, Atlas network access, and database credentials.`
+      );
+    })
+    .finally(() => {
+      connectionPromise = null;
+    });
+
+  return connectionPromise;
 }
 
 /**
@@ -20,12 +54,29 @@ async function connectDB(uri = env.mongoUri) {
  * @returns {Promise<void>}
  */
 async function disconnectDB() {
+  if (connectionPromise) {
+    try {
+      await connectionPromise;
+    } catch (_) {
+      // Connection failures are reported by connectDB with a sanitized error.
+    }
+  }
   if (mongoose.connection.readyState !== 0) {
     await mongoose.disconnect();
   }
 }
 
+function getDBHealth() {
+  const connected = mongoose.connection.readyState === 1;
+  return {
+    connected,
+    readyState: mongoose.connection.readyState,
+    database: connected ? mongoose.connection.name : null,
+  };
+}
+
 module.exports = {
   connectDB,
   disconnectDB,
+  getDBHealth,
 };
