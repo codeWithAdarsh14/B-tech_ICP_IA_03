@@ -75,7 +75,7 @@ const raceSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['countdown', 'racing', 'finished'],
+      enum: ['countdown', 'racing', 'finished', 'cancelled'],
       default: 'countdown',
       required: true,
       index: true,

@@ -11,7 +11,7 @@ const raceHandlers = require('./realtime/race.handlers');
 function createRealtimeServer(httpServer) {
   const io = new Server(httpServer, {
     cors: {
-      origin: env.allowedOrigins,
+      origin: env.corsOriginValidator,
       methods: ['GET', 'POST'],
       credentials: true,
     },
@@ -35,6 +35,13 @@ function createRealtimeServer(httpServer) {
         }
         await raceHandlers.startRaceForRoom(io, roomState);
       },
+      onCountdownCancelled: async (roomState, meta = {}) => {
+        if (!roomState || !roomState.code) {
+          return;
+        }
+        await raceHandlers.cancelCountdownForRoom(io, roomState.code, meta.reason);
+      },
+      getActiveRaceSnapshot: (roomCode) => raceHandlers.getActiveRaceSnapshotForRoom(roomCode),
     });
 
     raceHandlers.registerRaceHandlers(io, socket);
@@ -85,7 +92,7 @@ async function startServer() {
 
 if (require.main === module) {
   startServer().catch((err) => {
-    console.error('[TypeRace Server] Failed to start:', err);
+    console.error('[TypeRace Server] Failed to start:', err?.message || err);
     process.exit(1);
   });
 }
