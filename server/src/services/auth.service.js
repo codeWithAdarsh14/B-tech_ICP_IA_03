@@ -268,22 +268,60 @@ async function registerUser({ username, email, password, avatar = null, role, gu
     throw err;
   }
 
-  if (verifiedGuestSession) {
-    const consumedGuest = await consumeGuestSession(verifiedGuestSession, user._id);
-    if (!consumedGuest) {
-      await User.deleteOne({ _id: user._id });
-      throw new ConflictError('Guest session has already been upgraded', 'GUEST_ALREADY_UPGRADED');
+  const guestSessionForRollback = verifiedGuestSession;
+  try {
+    if (verifiedGuestSession) {
+      const consumedGuest = await consumeGuestSession(verifiedGuestSession, user._id);
+      if (!consumedGuest) {
+        throw new ConflictError(
+          'Guest session has already been upgraded',
+          'GUEST_ALREADY_UPGRADED'
+        );
+      }
+      verifiedGuestSession = consumedGuest;
     }
-    verifiedGuestSession = consumedGuest;
+
+    const tokens = await issueAuthTokensForUser(user, meta);
+
+    return {
+      user: user.toSafeJSON(),
+      upgradedFromGuestId: verifiedGuestSession ? verifiedGuestSession.guestId : null,
+      ...tokens,
+    };
+  } catch (error) {
+    // Registration spans user, optional guest, and refresh-token documents.
+    // Compensate if token/session issuance fails so a 500 cannot strand an
+    // account that the user cannot use or retry registering.
+    const rollbackOperations = [
+      RefreshToken.deleteMany({ userId: user._id }),
+      User.deleteOne({ _id: user._id }),
+    ];
+    if (guestSessionForRollback) {
+      rollbackOperations.push(
+        GuestSession.updateOne(
+          { _id: guestSessionForRollback._id, upgradedToUserId: user._id },
+          {
+            $set: {
+              isActive: true,
+              upgradedToUserId: null,
+              upgradedAt: null,
+            },
+          }
+        )
+      );
+    }
+
+    const rollbackResults = await Promise.allSettled(rollbackOperations);
+    const rollbackErrors = rollbackResults
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.reason?.name || 'Error');
+    if (rollbackErrors.length > 0) {
+      console.error(
+        `[Auth] Registration rollback incomplete (${rollbackErrors.join(', ')}).`
+      );
+    }
+    throw error;
   }
-
-  const tokens = await issueAuthTokensForUser(user, meta);
-
-  return {
-    user: user.toSafeJSON(),
-    upgradedFromGuestId: verifiedGuestSession ? verifiedGuestSession.guestId : null,
-    ...tokens,
-  };
 }
 
 async function loginUser({ email, username, identifier, password, meta = {} }) {

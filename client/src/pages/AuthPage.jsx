@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { authApi } from '../services/apiClient';
+import { getAuthErrorMessage } from '../utils/authError';
 
 export function AuthPage({ user = null, onAuthSuccess }) {
   const [searchParams] = useSearchParams();
@@ -54,7 +55,7 @@ export function AuthPage({ user = null, onAuthSuccess }) {
       }
       navigate('/');
     } catch (err) {
-      setError(err.message || 'Authentication failed.');
+      setError(getAuthErrorMessage(err, mode));
     } finally {
       setIsSubmitting(false);
     }

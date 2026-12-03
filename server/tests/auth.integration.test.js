@@ -173,6 +173,57 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
       assert.equal(badEmailRes.status, 400);
     });
 
+    it('removes the new user when refresh-token persistence fails', async () => {
+      const originalCreate = RefreshToken.create;
+      RefreshToken.create = async () => {
+        throw new Error('simulated refresh persistence failure');
+      };
+
+      try {
+        const res = await request(app)
+          .post('/api/v1/auth/register')
+          .send({
+            username: 'RefreshWriteFail',
+            email: 'refresh-write-fail@example.com',
+            password: 'Password123',
+          });
+
+        assert.equal(res.status, 500);
+        assert.equal(await User.exists({ email: 'refresh-write-fail@example.com' }), null);
+        assert.equal(await RefreshToken.countDocuments({}), 0);
+      } finally {
+        RefreshToken.create = originalCreate;
+      }
+    });
+
+    it('removes the new user and refresh token when access-token signing fails', async () => {
+      const originalSign = jwt.sign;
+      let signingCalls = 0;
+      jwt.sign = (...args) => {
+        signingCalls += 1;
+        if (signingCalls === 2) {
+          throw new Error('simulated access-token signing failure');
+        }
+        return originalSign(...args);
+      };
+
+      try {
+        const res = await request(app)
+          .post('/api/v1/auth/register')
+          .send({
+            username: 'AccessSignFail',
+            email: 'access-sign-fail@example.com',
+            password: 'Password123',
+          });
+
+        assert.equal(res.status, 500);
+        assert.equal(await User.exists({ email: 'access-sign-fail@example.com' }), null);
+        assert.equal(await RefreshToken.countDocuments({}), 0);
+      } finally {
+        jwt.sign = originalSign;
+      }
+    });
+
     it('rejects missing, malformed, expired, wrongly signed, wrong-issuer, wrong-audience, and wrong-type access tokens', async () => {
       const tokenClaims = {
         sub: '507f1f77bcf86cd799439011',
