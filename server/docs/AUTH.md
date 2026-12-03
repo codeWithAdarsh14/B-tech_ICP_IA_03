@@ -147,7 +147,29 @@ io.on('connection', (socket) => {
 
 ---
 
-## 5. Running Tests & Admin Seed
+## 5. Authentication Environment
+
+The backend reads these authentication settings through `src/config/env.js`:
+
+| Variable | Purpose | Default / rule |
+|---|---|---|
+| `JWT_ACCESS_SECRET` | Signs access tokens | Falls back to `JWT_SECRET`; production requires a non-placeholder secret. |
+| `JWT_REFRESH_SECRET` | Signs refresh tokens | Production requires a non-placeholder secret. |
+| `JWT_ACCESS_EXPIRES_IN` | Access-token lifetime | `15m` |
+| `JWT_REFRESH_EXPIRES_IN` | Refresh-token lifetime | `7d` |
+| `GUEST_SESSION_EXPIRES_IN` | Guest JWT and session lifetime | `24h` |
+| `JWT_ISSUER`, `JWT_AUDIENCE` | JWT issuer/audience checks | `typerace-auth`, `typerace-api` |
+| `BCRYPT_SALT_ROUNDS` | Password hashing cost | `12` (test mode uses `4`) |
+| `PASSWORD_RESET_EXPIRES_MINUTES` | Reset-token lifetime | `15` |
+| `EXPOSE_RESET_TOKEN_IN_DEV` | Return the reset token for local development | Disabled unless set to `true`; ignored in production. |
+
+Admin provisioning uses `ADMIN_SEED_EMAIL` and `ADMIN_SEED_PASSWORD` (and optional `ADMIN_SEED_USERNAME`) with `npm run seed:admin`.
+
+### Password-reset delivery status
+
+The forgot-password endpoint currently creates a hashed, expiring reset token and returns the same generic response for known and unknown accounts. No email-delivery provider is wired in this repository. In non-production, the raw token is returned only when `EXPOSE_RESET_TOKEN_IN_DEV=true`; in production, the token is not delivered to the user yet. Before enabling production password recovery, the team must approve and connect a mail-delivery adapter. The adapter must receive the raw token only for sending the reset link; never log or return it in production responses.
+
+## 6. Running Tests & Admin Seed
 
 ```bash
 cd server

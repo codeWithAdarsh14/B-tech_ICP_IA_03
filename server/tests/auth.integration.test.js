@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const express = require('express');
+const jwt = require('jsonwebtoken');
 
 const { connectDB, disconnectDB } = require('../src/config/db');
 const { createApp } = require('../src/app');
@@ -18,6 +19,7 @@ const authMiddleware = require('../src/middlewares/auth.middleware');
 const roleMiddleware = require('../src/middlewares/role.middleware');
 const { notFoundHandler, errorHandler } = require('../src/middlewares/error.middleware');
 const { hashToken } = require('../src/utils/crypto.util');
+const env = require('../src/config/env');
 const { seedAdmin } = require('../scripts/seedAdmin');
 const { ROLES, ACCOUNT_STATUS, AUDIT_ACTIONS } = require('../src/constants/auth.constants');
 
@@ -164,6 +166,46 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         });
       assert.equal(badEmailRes.status, 400);
     });
+
+    it('rejects missing, malformed, expired, wrongly signed, and wrong-type access tokens', async () => {
+      const tokenClaims = {
+        sub: '507f1f77bcf86cd799439011',
+        role: ROLES.RACER,
+        tokenType: 'ACCESS',
+        tv: 0,
+      };
+      const tokenOptions = { issuer: env.jwt.issuer, audience: env.jwt.audience };
+      const expiredToken = jwt.sign(tokenClaims, env.jwt.accessSecret, {
+        ...tokenOptions,
+        expiresIn: -1,
+      });
+      const wrongTypeToken = jwt.sign(
+        { ...tokenClaims, tokenType: 'REFRESH' },
+        env.jwt.accessSecret,
+        { ...tokenOptions, expiresIn: '5m' }
+      );
+      const wrongSignatureToken = jwt.sign(tokenClaims, 'incorrect-signing-secret', {
+        ...tokenOptions,
+        expiresIn: '5m',
+      });
+
+      const cases = [
+        { authorization: null, code: 'TOKEN_MISSING' },
+        { authorization: 'Basic abc', code: 'TOKEN_MISSING' },
+        { authorization: 'Bearer not-a-jwt', code: 'INVALID_TOKEN' },
+        { authorization: `Bearer ${wrongSignatureToken}`, code: 'INVALID_TOKEN' },
+        { authorization: `Bearer ${wrongTypeToken}`, code: 'INVALID_TOKEN' },
+        { authorization: `Bearer ${expiredToken}`, code: 'TOKEN_EXPIRED' },
+      ];
+
+      for (const testCase of cases) {
+        const call = request(app).get('/api/v1/auth/me');
+        if (testCase.authorization) call.set('Authorization', testCase.authorization);
+        const response = await call;
+        assert.equal(response.status, 401);
+        assert.equal(response.body.error.code, testCase.code);
+      }
+    });
   });
 
   describe('Login, Refresh Rotation, Reuse Detection, CSRF & Logout', () => {
@@ -253,6 +295,25 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
       const familyRecords = await RefreshToken.find({ familyId: initialRecord.familyId });
       assert.ok(familyRecords.length >= 2);
       assert.ok(familyRecords.every((record) => record.isRevoked));
+    });
+
+    it('rejects a refresh token after its database session expires', async () => {
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        username: 'ExpiredRefresh',
+        email: 'expired-refresh@example.com',
+        password: 'Password123',
+      });
+      const refreshToken = reg.body.data.refreshToken;
+      await RefreshToken.updateOne(
+        { tokenHash: hashToken(refreshToken) },
+        { $set: { expiresAt: new Date(Date.now() - 1000) } }
+      );
+
+      const response = await request(app)
+        .post('/api/v1/auth/refresh')
+        .send({ refreshToken });
+      assert.equal(response.status, 401);
+      assert.equal(response.body.error.code, 'REFRESH_TOKEN_EXPIRED');
     });
 
     it('enforces CSRF double-submit protection when using HTTP-only refresh cookie', async () => {
@@ -390,6 +451,34 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
       assert.equal(guest.isActive, false);
       assert.equal(String(guest.upgradedToUserId), results.find((result) => result.status === 201).body.data.user.id);
     });
+
+    it('rejects expired and deactivated guest sessions during access verification', async () => {
+      const expiredGuest = await request(app)
+        .post('/api/v1/auth/guest')
+        .send({ username: 'ExpiredGuest' });
+      await GuestSession.updateOne(
+        { guestId: expiredGuest.body.data.guest.guestId },
+        { $set: { expiresAt: new Date(Date.now() - 1000) } }
+      );
+      const expiredResponse = await request(app)
+        .get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${expiredGuest.body.data.accessToken}`);
+      assert.equal(expiredResponse.status, 401);
+      assert.equal(expiredResponse.body.error.code, 'GUEST_SESSION_EXPIRED');
+
+      const inactiveGuest = await request(app)
+        .post('/api/v1/auth/guest')
+        .send({ username: 'InactiveGuest' });
+      await GuestSession.updateOne(
+        { guestId: inactiveGuest.body.data.guest.guestId },
+        { $set: { isActive: false } }
+      );
+      const inactiveResponse = await request(app)
+        .get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${inactiveGuest.body.data.accessToken}`);
+      assert.equal(inactiveResponse.status, 401);
+      assert.equal(inactiveResponse.body.error.code, 'GUEST_SESSION_INACTIVE');
+    });
   });
 
   describe('Password Reset & Password Change', () => {
@@ -457,6 +546,29 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         password: 'NewPassword456',
       });
       assert.equal(newPassLogin.status, 200);
+    });
+
+    it('rejects expired password-reset tokens', async () => {
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        username: 'ExpiredReset',
+        email: 'expired-reset@example.com',
+        password: 'Password123',
+      });
+      const forgot = await request(app)
+        .post('/api/v1/auth/forgot-password')
+        .send({ email: 'expired-reset@example.com' });
+      const token = forgot.body.data.resetToken;
+      assert.ok(token);
+      await User.updateOne(
+        { _id: reg.body.data.user.id },
+        { $set: { passwordResetExpiresAt: new Date(Date.now() - 1000) } }
+      );
+
+      const response = await request(app)
+        .post('/api/v1/auth/reset-password')
+        .send({ token, newPassword: 'NewPassword789' });
+      assert.equal(response.status, 400);
+      assert.equal(response.body.error.code, 'INVALID_RESET_TOKEN');
     });
 
     it('allows authenticated user to change password and invalidates prior sessions', async () => {
@@ -590,6 +702,77 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
       assert.ok(actions.includes(AUDIT_ACTIONS.ADMIN_SEEDED));
       assert.ok(actions.includes(AUDIT_ACTIONS.USER_BANNED));
       assert.ok(actions.includes(AUDIT_ACTIONS.USER_UNBANNED));
+    });
+
+    it('immediately blocks suspended users from existing tokens and login', async () => {
+      await seedAdmin({
+        username: 'SuspensionAdmin',
+        email: 'suspension-admin@example.com',
+        password: 'AdminPassword123',
+      });
+      const adminLogin = await request(app).post('/api/v1/auth/login').send({
+        email: 'suspension-admin@example.com',
+        password: 'AdminPassword123',
+      });
+      const racer = await request(app).post('/api/v1/auth/register').send({
+        username: 'SuspendedRacer',
+        email: 'suspended-racer@example.com',
+        password: 'Password123',
+      });
+
+      const suspend = await request(app)
+        .patch(`/api/v1/admin/users/${racer.body.data.user.id}/status`)
+        .set('Authorization', `Bearer ${adminLogin.body.data.accessToken}`)
+        .send({ status: ACCOUNT_STATUS.SUSPENDED, reason: 'Account review' });
+      assert.equal(suspend.status, 200);
+
+      const protectedRequest = await request(app)
+        .get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${racer.body.data.accessToken}`);
+      assert.equal(protectedRequest.status, 403);
+      assert.equal(protectedRequest.body.error.code, 'ACCOUNT_SUSPENDED');
+
+      const suspendedLogin = await request(app).post('/api/v1/auth/login').send({
+        email: 'suspended-racer@example.com',
+        password: 'Password123',
+      });
+      assert.equal(suspendedLogin.status, 403);
+      assert.equal(suspendedLogin.body.error.code, 'ACCOUNT_SUSPENDED');
+    });
+
+    it('prevents the only active administrator from disabling themself', async () => {
+      const seeded = await seedAdmin({
+        username: 'SoleAdmin',
+        email: 'sole-admin@example.com',
+        password: 'AdminPassword123',
+      });
+      const adminLogin = await request(app).post('/api/v1/auth/login').send({
+        email: 'sole-admin@example.com',
+        password: 'AdminPassword123',
+      });
+      const id = seeded.user.id;
+      const authHeader = `Bearer ${adminLogin.body.data.accessToken}`;
+
+      const banSelf = await request(app)
+        .patch(`/api/v1/admin/users/${id}/ban`)
+        .set('Authorization', authHeader)
+        .send({ reason: 'test' });
+      assert.equal(banSelf.status, 400);
+      assert.equal(banSelf.body.error.code, 'SELF_ACTION_FORBIDDEN');
+
+      const suspendSelf = await request(app)
+        .patch(`/api/v1/admin/users/${id}/status`)
+        .set('Authorization', authHeader)
+        .send({ status: ACCOUNT_STATUS.SUSPENDED });
+      assert.equal(suspendSelf.status, 400);
+      assert.equal(suspendSelf.body.error.code, 'SELF_ACTION_FORBIDDEN');
+
+      const demoteSelf = await request(app)
+        .patch(`/api/v1/admin/users/${id}/role`)
+        .set('Authorization', authHeader)
+        .send({ role: ROLES.RACER });
+      assert.equal(demoteSelf.status, 400);
+      assert.equal(demoteSelf.body.error.code, 'SELF_ACTION_FORBIDDEN');
     });
 
     it('enforces resource ownership via requireOwnershipOrAdmin middleware', async () => {
