@@ -20,6 +20,11 @@ const roomRacerSchema = new mongoose.Schema(
       default: true,
       required: true,
     },
+    ready: {
+      type: Boolean,
+      default: false,
+      required: true,
+    },
     joinedAt: {
       type: Date,
       default: Date.now,
@@ -53,7 +58,7 @@ const roomSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['waiting', 'countdown', 'racing', 'finished'],
+      enum: ['waiting', 'ready', 'countdown', 'racing', 'finished'],
       default: 'waiting',
       required: true,
     },

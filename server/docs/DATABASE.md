@@ -25,13 +25,13 @@ Leaderboards and profile statistics aggregate persisted `RaceResult` documents; 
 1. Create or select the Atlas database user and cluster.
 2. In Atlas Network Access, allow the server's deployment IP addresses.
 3. Copy the Atlas connection URI and replace its password placeholder locally.
-4. Save it in `server/.env` as `MONGODB_URI`:
+4. Save it in `server/.env` using `MONGODB_URI`:
 
 ```env
 MONGODB_URI=mongodb+srv://<username>:<password>@<cluster-host>/typerace?retryWrites=true&w=majority
 ```
 
-The application explicitly selects the `typerace` database, including when an Atlas URI contains a different database path. `MONGO_URI` remains supported for existing deployments; `MONGODB_URI` takes precedence when both are set. The `.env` file is ignored by Git. Do not put a real URI in source code, `.env.example`, documentation, logs, or commits.
+The database path must be `typerace`. The application prefers `MONGODB_URI` and continues to accept the existing `MONGO_URI` name for compatibility. If both are present, `MONGODB_URI` takes precedence. The `.env` file is ignored by Git. Do not put a real URI in source code, `.env.example`, documentation, logs, or commits. The database connector rejects a URI that explicitly selects a different database.
 
 ## Start the backend
 
@@ -105,6 +105,7 @@ Admin room and completed-race views use authenticated, paginated MongoDB queries
 ## Common connection errors
 
 - **`MONGODB_URI ... is not configured`**: Add the URI to `server/.env`. `MONGO_URI` remains a supported legacy name.
+- **URI targets a different database**: Set the URI path to `/typerace`; the connector refuses to write to another database.
 - **Server selection timeout / DNS error**: Check the cluster hostname, internet/DNS access, and Atlas IP access list.
 - **Authentication failure**: Check the Atlas database username/password and URL-encode reserved characters in the password.
 - **TLS or certificate error**: Use the current Atlas-provided `mongodb+srv://` URI and a supported Node.js runtime.

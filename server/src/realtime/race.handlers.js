@@ -7,7 +7,7 @@ const Flag = require('../models/Flag');
 const scoringService = require('../services/scoring.service');
 const anticheatService = require('../services/anticheat.service');
 
-const DEFAULT_COUNTDOWN_MS = 3000;
+const DEFAULT_COUNTDOWN_MS = 5000;
 const PROGRESS_BROADCAST_INTERVAL_MS = 100;
 const POST_FIRST_FINISHER_LIMIT_MS = 120000;
 const MISSING_BATCH_GRACE_MS = 2000;
@@ -402,9 +402,107 @@ const scheduleRaceCompletion = async (io, raceId, forceImmediateIfComplete = tru
   return null;
 };
 
+const findActiveRaceByRoomCode = (roomCode) => {
+  if (!roomCode) {
+    return null;
+  }
+  const normalized = String(roomCode).trim().toUpperCase();
+  for (const raceState of activeRaces.values()) {
+    if (
+      raceState.roomCode === normalized &&
+      raceState.status !== 'finished' &&
+      !raceState.finalizing
+    ) {
+      return raceState;
+    }
+  }
+  return null;
+};
+
+const getActiveRaceSnapshotForRoom = (roomCode) => {
+  const raceState = findActiveRaceByRoomCode(roomCode);
+  if (!raceState) {
+    return null;
+  }
+
+  return {
+    raceStart: {
+      raceId: raceState.raceId,
+      roomCode: raceState.roomCode,
+      targetText: raceState.targetText,
+      startAt: raceState.startAt,
+      countdownMs: raceState.countdownMs ?? DEFAULT_COUNTDOWN_MS,
+      serverTime: Date.now(),
+    },
+    raceProgress: {
+      raceId: raceState.raceId,
+      serverTime: Date.now(),
+      racers: Array.from(raceState.racers.values()).map((racer) => ({
+        userId: racer.userId,
+        username: racer.username,
+        progress: racer.lastProgress.progress,
+        typedChars: racer.lastProgress.typedChars,
+        netWpm: racer.lastProgress.netWpm,
+        accuracy: racer.lastProgress.accuracy,
+        isFinished: racer.lastProgress.isFinished,
+      })),
+    },
+  };
+};
+
+const cancelCountdownForRoom = async (
+  io,
+  roomCode,
+  reason = 'Countdown cancelled because a player disconnected.'
+) => {
+  const raceState = findActiveRaceByRoomCode(roomCode);
+  if (!raceState || raceState.status !== 'countdown') {
+    return false;
+  }
+
+  raceState.status = 'cancelled';
+  clearRaceTimers(raceState);
+  activeRaces.delete(raceState.raceId);
+
+  try {
+    await Race.findByIdAndUpdate(raceState.raceId, {
+      status: 'cancelled',
+      endedAt: new Date(),
+    });
+    await Room.findOneAndUpdate(
+      { code: raceState.roomCode },
+      { status: 'waiting', currentRaceId: null }
+    );
+  } catch (_err) {
+    // Non-fatal persistence cleanup failure.
+  }
+
+  if (io) {
+    io.to(raceState.roomCode).emit('race:cancelled', {
+      raceId: raceState.raceId,
+      roomCode: raceState.roomCode,
+      reason,
+      serverTime: Date.now(),
+    });
+  }
+
+  return true;
+};
+
 const startRaceForRoom = async (io, roomState, options = {}) => {
   if (!roomState || !roomState.code || !Array.isArray(roomState.racers) || roomState.racers.length === 0) {
     throw new Error('Valid roomState with at least one racer is required.');
+  }
+
+  const existingRace = findActiveRaceByRoomCode(roomState.code);
+  if (existingRace) {
+    return {
+      raceId: existingRace.raceId,
+      roomCode: existingRace.roomCode,
+      targetText: existingRace.targetText,
+      startAt: existingRace.startAt,
+      countdownMs: existingRace.countdownMs ?? DEFAULT_COUNTDOWN_MS,
+    };
   }
 
   const countdownMs =
@@ -468,6 +566,7 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
     roomCode: roomState.code,
     targetText,
     startAt,
+    countdownMs,
     status: countdownMs === 0 ? 'racing' : 'countdown',
     racers: racersMap,
     countdownTimer: null,
@@ -506,6 +605,7 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
       roomCode: roomState.code,
       targetText,
       startAt,
+      countdownMs,
       serverTime: Date.now(),
     });
   }
@@ -515,6 +615,7 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
     roomCode: roomState.code,
     targetText,
     startAt,
+    countdownMs,
   };
 };
 
@@ -687,6 +788,9 @@ module.exports = {
   clearAllRaceTimers,
   sanitizeKeyBatchPayload,
   startRaceForRoom,
+  cancelCountdownForRoom,
+  findActiveRaceByRoomCode,
+  getActiveRaceSnapshotForRoom,
   handleKeyBatch,
   finalizeRace,
   registerRaceHandlers,

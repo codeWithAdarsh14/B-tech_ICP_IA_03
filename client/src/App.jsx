@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Navbar } from './components/Navbar';
 import { useRace } from './hooks/useRace';
@@ -12,7 +12,7 @@ import { HomePage } from './pages/HomePage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RacePage } from './pages/RacePage';
-import {
+import apiClient, {
   authApi,
   clearAuthSession,
   getStoredToken,
@@ -85,6 +85,14 @@ export function App() {
     autoConnect: Boolean(user && getStoredToken()),
   });
 
+  // Normalize admin flag across Member 3 (`ADMIN`) and Member 4 (`admin` / `isAdmin`)
+  const adminUser = useMemo(() => {
+    if (!user) return null;
+    const isAdmin =
+      user.isAdmin === true || user.role === 'admin' || user.role === 'ADMIN';
+    return isAdmin ? { ...user, isAdmin: true } : user;
+  }, [user]);
+
   return (
     <div className="tr-app-shell">
       <Navbar
@@ -148,8 +156,9 @@ export function App() {
             path="/admin"
             element={
               <AdminDashboardPage
-                user={user}
+                user={adminUser}
                 isAuthLoading={isAuthLoading}
+                apiClient={apiClient}
                 onNavigateToFlags={() => navigate('/admin/flags')}
                 onNavigateToUsers={() => navigate('/admin/users')}
                 onNavigateToRooms={() => navigate('/admin/rooms')}
@@ -179,8 +188,9 @@ export function App() {
             path="/admin/flags"
             element={
               <FlagReviewPage
-                user={user}
+                user={adminUser}
                 isAuthLoading={isAuthLoading}
+                apiClient={apiClient}
                 onNavigateDashboard={() => navigate('/admin')}
                 onNavigateHome={() => navigate('/')}
               />

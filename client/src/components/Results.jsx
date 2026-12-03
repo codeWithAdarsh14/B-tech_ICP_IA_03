@@ -28,6 +28,7 @@ export function Results({
   isActionLoading = false,
 }) {
   const results = Array.isArray(resultsPayload?.results) ? resultsPayload.results : [];
+  const winner = results.find((entry) => entry.place === 1) || results[0] || null;
   const selfResult = results.find(
     (entry) => localUserId && String(entry.userId) === String(localUserId)
   );
@@ -37,7 +38,13 @@ export function Results({
       <div className="tr-results__header">
         <div>
           <span className="tr-eyebrow">Official Server Standings</span>
-          <h2 className="tr-results__title">Race Complete</h2>
+          <h2 className="tr-results__title">
+            {winner
+              ? localUserId && String(winner.userId) === String(localUserId)
+                ? 'Race Complete — You Won!'
+                : `Race Complete — Winner: ${winner.username || 'Player'}`
+              : 'Race Complete'}
+          </h2>
           {resultsPayload?.roomCode && (
             <p className="tr-muted">Room {resultsPayload.roomCode}</p>
           )}

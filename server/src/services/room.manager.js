@@ -111,12 +111,21 @@ const sanitizeRoomState = (room) => {
           userId: String(racer.userId),
           username: racer.username,
           connected: Boolean(racer.connected),
+          ready: Boolean(racer.ready),
           joinedAt: racer.joinedAt,
         }))
       : [],
     createdAt: plain.createdAt,
     updatedAt: plain.updatedAt,
   };
+};
+
+const areAllConnectedRacersReady = (room) => {
+  if (!room || !Array.isArray(room.racers)) {
+    return false;
+  }
+  const connected = room.racers.filter((racer) => racer.connected);
+  return connected.length >= 2 && connected.every((racer) => Boolean(racer.ready));
 };
 
 const triggerMatchmakingOnce = async (roomState, onMatchmakingReady, meta) => {
@@ -177,6 +186,7 @@ const createRoom = async ({ user, mode = 'private', maxRacers = MAX_ROOM_SIZE, o
         userId: actor.userId,
         username: actor.username,
         connected: true,
+        ready: false,
         joinedAt: new Date(),
       },
     ],
@@ -222,7 +232,7 @@ const joinRoomByCode = async ({ code, user, onMatchmakingReady }) => {
     };
   }
 
-  if (room.status !== 'waiting') {
+  if (room.status !== 'waiting' && room.status !== 'ready') {
     throw new Error('Race already in progress.');
   }
 
@@ -230,10 +240,15 @@ const joinRoomByCode = async ({ code, user, onMatchmakingReady }) => {
     throw new Error('Room is full.');
   }
 
+  if (room.status === 'ready') {
+    room.status = 'waiting';
+  }
+
   room.racers.push({
     userId: actor.userId,
     username: actor.username,
     connected: true,
+    ready: false,
     joinedAt: new Date(),
   });
 
@@ -260,7 +275,7 @@ const findOrCreatePublicRoom = async ({ user, mode = 'public', onMatchmakingRead
 
   const existingUserRoom = await Room.findOne({
     mode: safeMode,
-    status: { $in: ['waiting', 'countdown', 'racing'] },
+    status: { $in: ['waiting', 'ready', 'countdown', 'racing'] },
     'racers.userId': actor.userId,
   }).sort({ createdAt: -1 });
 
@@ -292,6 +307,7 @@ const findOrCreatePublicRoom = async ({ user, mode = 'public', onMatchmakingRead
         userId: actor.userId,
         username: actor.username,
         connected: true,
+        ready: false,
         joinedAt: new Date(),
       });
       await candidate.save();
@@ -326,7 +342,83 @@ const findOrCreatePublicRoom = async ({ user, mode = 'public', onMatchmakingRead
   };
 };
 
-const leaveRoom = async ({ code, user }) => {
+const setRacerReady = async ({ code, user, ready = true, onMatchmakingReady, onCountdownCancelled }) => {
+  const actor = normalizeUser(user);
+  const normalizedCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
+
+  const room = normalizedCode
+    ? await Room.findOne({ code: normalizedCode })
+    : await Room.findOne({
+        status: { $in: ['waiting', 'ready', 'countdown'] },
+        'racers.userId': actor.userId,
+      }).sort({ createdAt: -1 });
+
+  if (!room) {
+    throw new Error('Room not found.');
+  }
+
+  if (room.status === 'racing' || room.status === 'finished') {
+    throw new Error('Cannot change readiness after the race has started.');
+  }
+
+  const idx = room.racers.findIndex((racer) => String(racer.userId) === actor.userId);
+  if (idx === -1) {
+    throw new Error('You are not a participant in this room.');
+  }
+
+  const nextReady = Boolean(ready);
+  const wasCountdown = room.status === 'countdown';
+  room.racers[idx].ready = nextReady;
+  room.racers[idx].connected = true;
+  room.racers[idx].username = actor.username;
+
+  if (wasCountdown && !nextReady) {
+    clearMatchmakingTimer(room.code);
+    room.status = 'waiting';
+    room.currentRaceId = null;
+    await room.save();
+
+    const state = sanitizeRoomState(room);
+    if (typeof onCountdownCancelled === 'function') {
+      await onCountdownCancelled(state, {
+        reason: `${actor.username} cancelled readiness.`,
+      });
+    }
+    return {
+      room: state,
+      allReady: false,
+      cancelledCountdown: true,
+    };
+  }
+
+  if (areAllConnectedRacersReady(room)) {
+    room.status = 'ready';
+    await room.save();
+    const state = sanitizeRoomState(room);
+    await triggerMatchmakingOnce(state, onMatchmakingReady, {
+      isSinglePlayerGhost: false,
+      allReady: true,
+    });
+    const refreshed = await getRoomByCode(room.code);
+    return {
+      room: refreshed || state,
+      allReady: true,
+      cancelledCountdown: false,
+    };
+  }
+
+  if (room.status === 'ready') {
+    room.status = 'waiting';
+  }
+  await room.save();
+  return {
+    room: sanitizeRoomState(room),
+    allReady: false,
+    cancelledCountdown: false,
+  };
+};
+
+const leaveRoom = async ({ code, user, onCountdownCancelled }) => {
   const actor = normalizeUser(user);
   const normalizedCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
 
@@ -349,28 +441,46 @@ const leaveRoom = async ({ code, user }) => {
     return sanitizeRoomState(room);
   }
 
-  if (room.status === 'waiting') {
+  const wasCountdown = room.status === 'countdown' || room.status === 'ready';
+
+  if (room.status === 'waiting' || wasCountdown) {
     room.racers.splice(racerIndex, 1);
     if (room.racers.length === 0) {
       clearMatchmakingTimer(room.code);
       clearRoomReconnectTimers(room.code);
       room.status = 'finished';
-    } else if (String(room.hostId) === actor.userId) {
-      room.hostId = room.racers[0].userId;
+      room.currentRaceId = null;
+    } else {
+      if (wasCountdown) {
+        clearMatchmakingTimer(room.code);
+        room.status = 'waiting';
+        room.currentRaceId = null;
+      }
+      if (String(room.hostId) === actor.userId) {
+        room.hostId = room.racers[0].userId;
+      }
     }
   } else {
     room.racers[racerIndex].connected = false;
   }
 
   await room.save();
-  return sanitizeRoomState(room);
+  const state = sanitizeRoomState(room);
+
+  if (wasCountdown && typeof onCountdownCancelled === 'function') {
+    await onCountdownCancelled(state, {
+      reason: `${actor.username} left the room before the race started.`,
+    });
+  }
+
+  return state;
 };
 
-const handleDisconnect = async ({ user, onRoomUpdated, onGraceExpired }) => {
+const handleDisconnect = async ({ user, onRoomUpdated, onGraceExpired, onCountdownCancelled }) => {
   const actor = normalizeUser(user);
 
   const activeRooms = await Room.find({
-    status: { $in: ['waiting', 'countdown', 'racing'] },
+    status: { $in: ['waiting', 'ready', 'countdown', 'racing'] },
     'racers.userId': actor.userId,
   });
 
@@ -382,11 +492,26 @@ const handleDisconnect = async ({ user, onRoomUpdated, onGraceExpired }) => {
       continue;
     }
 
+    const wasCountdown = room.status === 'countdown' || room.status === 'ready';
     room.racers[idx].connected = false;
+    if (room.status !== 'racing') {
+      room.racers[idx].ready = false;
+    }
+    if (wasCountdown) {
+      clearMatchmakingTimer(room.code);
+      room.status = 'waiting';
+      room.currentRaceId = null;
+    }
     await room.save();
 
     const state = sanitizeRoomState(room);
     updatedStates.push(state);
+
+    if (wasCountdown && typeof onCountdownCancelled === 'function') {
+      await onCountdownCancelled(state, {
+        reason: `${actor.username} disconnected before the race started.`,
+      });
+    }
 
     if (typeof onRoomUpdated === 'function') {
       await onRoomUpdated(state);
@@ -407,13 +532,16 @@ const handleDisconnect = async ({ user, onRoomUpdated, onGraceExpired }) => {
           return;
         }
 
-        if (latestRoom.status === 'waiting') {
+        if (latestRoom.status === 'waiting' || latestRoom.status === 'ready') {
           latestRoom.racers.splice(latestIdx, 1);
           if (latestRoom.racers.length === 0) {
             clearMatchmakingTimer(latestRoom.code);
             latestRoom.status = 'finished';
-          } else if (String(latestRoom.hostId) === actor.userId) {
-            latestRoom.hostId = latestRoom.racers[0].userId;
+          } else {
+            latestRoom.status = 'waiting';
+            if (String(latestRoom.hostId) === actor.userId) {
+              latestRoom.hostId = latestRoom.racers[0].userId;
+            }
           }
           await latestRoom.save();
         }
@@ -439,7 +567,7 @@ const handleReconnect = async ({ user }) => {
   const actor = normalizeUser(user);
 
   const activeRooms = await Room.find({
-    status: { $in: ['waiting', 'countdown', 'racing'] },
+    status: { $in: ['waiting', 'ready', 'countdown', 'racing'] },
     'racers.userId': actor.userId,
   });
 
@@ -486,6 +614,7 @@ module.exports = {
   createRoom,
   joinRoomByCode,
   findOrCreatePublicRoom,
+  setRacerReady,
   leaveRoom,
   handleDisconnect,
   handleReconnect,

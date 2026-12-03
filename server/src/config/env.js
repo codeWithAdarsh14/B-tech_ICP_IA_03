@@ -2,7 +2,7 @@ const path = require('path');
 const dotenv = require('dotenv');
 const { parseDurationToMs } = require('../utils/crypto.util');
 
-// Load .env from server directory if present
+// Load .env from server directory if present.
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 const MIN_PRODUCTION_SECRET_LENGTH = 32;
@@ -12,9 +12,51 @@ const PLACEHOLDER_SECRET_PATTERNS = [
   /^(?:replace[-_]?me|your[-_]?secret|placeholder|secret|default)$/i,
 ];
 
+const DEV_ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5174',
+];
+
 function parsePositiveInt(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseNonNegativeInt(value, fallback) {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function normalizeOrigin(origin) {
+  return typeof origin === 'string' ? origin.trim().replace(/\/+$/, '') : '';
+}
+
+function resolveAllowedOrigins({
+  nodeEnv = process.env.NODE_ENV || 'development',
+  corsOrigins = process.env.CORS_ORIGINS,
+  clientUrl = process.env.CLIENT_URL,
+} = {}) {
+  const configured = (corsOrigins || clientUrl || '')
+    .split(',')
+    .map(normalizeOrigin)
+    .filter((origin) => origin && origin !== '*');
+
+  if (nodeEnv === 'production') {
+    return configured.length > 0 ? Array.from(new Set(configured)) : ['http://localhost:5173'];
+  }
+
+  return Array.from(new Set([...configured, ...DEV_ALLOWED_ORIGINS]));
+}
+
+function createCorsOriginValidator(allowedOriginsList) {
+  const allowedSet = new Set(allowedOriginsList);
+  return (origin, callback) => {
+    if (!origin) return callback(null, true);
+    if (allowedSet.has(normalizeOrigin(origin))) return callback(null, true);
+    return callback(new Error('Origin not allowed by CORS'));
+  };
 }
 
 function isPlaceholderSecret(value) {
@@ -25,9 +67,7 @@ function isPlaceholderSecret(value) {
 }
 
 function validateJwtSecret(value, envName, isProduction) {
-  if (typeof value !== 'string' || !value.trim()) {
-    return null;
-  }
+  if (typeof value !== 'string' || !value.trim()) return null;
 
   if (isPlaceholderSecret(value)) {
     if (isProduction) {
@@ -47,21 +87,16 @@ function validateJwtSecret(value, envName, isProduction) {
 
 function resolveSecret(sourceEnv, primaryEnvName, fallbackEnvName, devDefault, isProduction) {
   const primary = validateJwtSecret(sourceEnv[primaryEnvName], primaryEnvName, isProduction);
-  if (primary) {
-    return primary;
-  }
+  if (primary) return primary;
 
   if (fallbackEnvName) {
     const fallback = validateJwtSecret(sourceEnv[fallbackEnvName], fallbackEnvName, isProduction);
-    if (fallback) {
-      return fallback;
-    }
+    if (fallback) return fallback;
   }
 
   if (isProduction) {
     throw new Error(`Missing or insecure required environment variable: ${primaryEnvName}`);
   }
-
   return devDefault;
 }
 
@@ -105,13 +140,23 @@ function createEnv(sourceEnv = process.env) {
     isProduction,
     isTest,
     port: parsePositiveInt(sourceEnv.PORT, 5000),
-    // MONGODB_URI is the documented name; keep MONGO_URI compatible with existing deployments.
+    // MONGODB_URI is documented; retain MONGO_URI for existing deployments.
     mongoUri: sourceEnv.MONGODB_URI || sourceEnv.MONGO_URI || '',
-    clientUrl,
-    allowedOrigins: (sourceEnv.CORS_ORIGINS || clientUrl)
+    mongoDnsServers: (sourceEnv.MONGODB_DNS_SERVERS || '')
       .split(',')
-      .map((origin) => origin.trim())
+      .map((server) => server.trim())
       .filter(Boolean),
+    mongoServerSelectionTimeoutMs: parsePositiveInt(
+      sourceEnv.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
+      10000
+    ),
+    mongoConnectRetries: parseNonNegativeInt(sourceEnv.MONGODB_CONNECT_RETRIES, 2),
+    clientUrl,
+    allowedOrigins: resolveAllowedOrigins({
+      nodeEnv,
+      corsOrigins: sourceEnv.CORS_ORIGINS,
+      clientUrl,
+    }),
 
     jwt: {
       accessSecret,
@@ -165,5 +210,10 @@ Object.defineProperties(env, {
   createEnv: { value: createEnv, enumerable: false },
   isPlaceholderSecret: { value: isPlaceholderSecret, enumerable: false },
 });
+
+env.DEV_ALLOWED_ORIGINS = DEV_ALLOWED_ORIGINS;
+env.resolveAllowedOrigins = resolveAllowedOrigins;
+env.createCorsOriginValidator = createCorsOriginValidator;
+env.corsOriginValidator = createCorsOriginValidator(env.allowedOrigins);
 
 module.exports = env;
