@@ -25,6 +25,58 @@
   gap: 24px;
 }
 
+.tr-admin-login-page {
+  min-height: calc(100vh - 72px);
+  display: grid;
+  place-items: center;
+  padding: 32px 20px;
+  color: var(--tr-text);
+}
+
+.tr-admin-login-card {
+  width: min(100%, 440px);
+  padding: 30px;
+  background: var(--tr-surface);
+  border: 1px solid var(--tr-border);
+  border-radius: 16px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+}
+
+.tr-admin-login-card h1 {
+  margin: 10px 0 8px;
+  font-size: 1.7rem;
+}
+
+.tr-admin-login-form {
+  display: grid;
+  gap: 18px;
+  margin-top: 24px;
+}
+
+.tr-admin-login-form input {
+  width: 100%;
+}
+
+.tr-admin-login-back {
+  display: inline-block;
+  margin-top: 22px;
+  color: var(--tr-text-muted);
+  text-decoration: none;
+}
+
+.tr-admin-login-back:hover {
+  color: var(--tr-text);
+}
+
+.tr-admin-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 18px;
+  color: var(--tr-text-muted);
+}
+
 .tr-admin-header {
   display: flex;
   flex-wrap: wrap;

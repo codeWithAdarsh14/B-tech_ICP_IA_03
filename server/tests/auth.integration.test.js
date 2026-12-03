@@ -19,10 +19,15 @@ const AuditLog = require('../src/models/AuditLog');
 const authMiddleware = require('../src/middlewares/auth.middleware');
 const roleMiddleware = require('../src/middlewares/role.middleware');
 const { notFoundHandler, errorHandler } = require('../src/middlewares/error.middleware');
-const { hashToken } = require('../src/utils/crypto.util');
+const { hashToken, parseDurationToMs } = require('../src/utils/crypto.util');
 const env = require('../src/config/env');
 const { seedAdmin } = require('../scripts/seedAdmin');
-const { ROLES, ACCOUNT_STATUS, AUDIT_ACTIONS } = require('../src/constants/auth.constants');
+const {
+  ROLES,
+  ACCOUNT_STATUS,
+  TOKEN_TYPES,
+  AUDIT_ACTIONS,
+} = require('../src/constants/auth.constants');
 
 let mongoServer;
 let app;
@@ -168,11 +173,13 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
       assert.equal(badEmailRes.status, 400);
     });
 
-    it('rejects missing, malformed, expired, wrongly signed, and wrong-type access tokens', async () => {
+    it('rejects missing, malformed, expired, wrongly signed, wrong-issuer, wrong-audience, and wrong-type access tokens', async () => {
       const tokenClaims = {
         sub: '507f1f77bcf86cd799439011',
+        sid: 'family-123',
         role: ROLES.RACER,
-        tokenType: 'ACCESS',
+        isGuest: false,
+        tokenType: TOKEN_TYPES.ACCESS,
         tv: 0,
       };
       const tokenOptions = { issuer: env.jwt.issuer, audience: env.jwt.audience };
@@ -181,7 +188,7 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         expiresIn: -1,
       });
       const wrongTypeToken = jwt.sign(
-        { ...tokenClaims, tokenType: 'REFRESH' },
+        { ...tokenClaims, tokenType: TOKEN_TYPES.REFRESH },
         env.jwt.accessSecret,
         { ...tokenOptions, expiresIn: '5m' }
       );
@@ -189,13 +196,36 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         ...tokenOptions,
         expiresIn: '5m',
       });
+      const signedWithRefreshSecret = jwt.sign(tokenClaims, env.jwt.refreshSecret, {
+        ...tokenOptions,
+        expiresIn: '5m',
+      });
+      const wrongIssuerToken = jwt.sign(tokenClaims, env.jwt.accessSecret, {
+        issuer: 'other-service',
+        audience: env.jwt.audience,
+        expiresIn: '5m',
+      });
+      const wrongAudienceToken = jwt.sign(tokenClaims, env.jwt.accessSecret, {
+        issuer: env.jwt.issuer,
+        audience: 'other-api',
+        expiresIn: '5m',
+      });
+      const malformedSubToken = jwt.sign(
+        { ...tokenClaims, sub: 'not-an-object-id' },
+        env.jwt.accessSecret,
+        { ...tokenOptions, expiresIn: '5m' }
+      );
 
       const cases = [
         { authorization: null, code: 'TOKEN_MISSING' },
         { authorization: 'Basic abc', code: 'TOKEN_MISSING' },
         { authorization: 'Bearer not-a-jwt', code: 'INVALID_TOKEN' },
         { authorization: `Bearer ${wrongSignatureToken}`, code: 'INVALID_TOKEN' },
+        { authorization: `Bearer ${signedWithRefreshSecret}`, code: 'INVALID_TOKEN' },
+        { authorization: `Bearer ${wrongIssuerToken}`, code: 'INVALID_TOKEN' },
+        { authorization: `Bearer ${wrongAudienceToken}`, code: 'INVALID_TOKEN' },
         { authorization: `Bearer ${wrongTypeToken}`, code: 'INVALID_TOKEN' },
+        { authorization: `Bearer ${malformedSubToken}`, code: 'INVALID_TOKEN' },
         { authorization: `Bearer ${expiredToken}`, code: 'TOKEN_EXPIRED' },
       ];
 
@@ -206,6 +236,57 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         assert.equal(response.status, 401);
         assert.equal(response.body.error.code, testCase.code);
       }
+    });
+
+    it('generates access and refresh JWTs with separate secrets, issuer, audience, tokenType, and TTL claims', async () => {
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        username: 'ClaimsTester',
+        email: 'claims@example.com',
+        password: 'Password123',
+      });
+
+      assert.equal(reg.status, 201);
+      const { accessToken, refreshToken, user } = reg.body.data;
+
+      const decodedAccess = jwt.verify(accessToken, env.jwt.accessSecret, {
+        issuer: env.jwt.issuer,
+        audience: env.jwt.audience,
+      });
+      assert.equal(decodedAccess.sub, user.id);
+      assert.equal(decodedAccess.role, ROLES.RACER);
+      assert.equal(decodedAccess.isGuest, false);
+      assert.equal(decodedAccess.tokenType, TOKEN_TYPES.ACCESS);
+      assert.equal(decodedAccess.iss, env.jwt.issuer);
+      assert.equal(decodedAccess.aud, env.jwt.audience);
+      assert.ok(decodedAccess.sid);
+      assert.ok(Number.isInteger(decodedAccess.iat));
+      assert.ok(Number.isInteger(decodedAccess.exp));
+      assert.equal(
+        decodedAccess.exp - decodedAccess.iat,
+        Math.round(parseDurationToMs(env.jwt.accessExpiresIn) / 1000)
+      );
+
+      // Access token must not verify with refresh secret
+      assert.throws(() => jwt.verify(accessToken, env.jwt.refreshSecret));
+
+      const decodedRefresh = jwt.verify(refreshToken, env.jwt.refreshSecret, {
+        issuer: env.jwt.issuer,
+        audience: env.jwt.audience,
+      });
+      assert.equal(decodedRefresh.sub, user.id);
+      assert.equal(decodedRefresh.fid, decodedAccess.sid);
+      assert.equal(decodedRefresh.tokenType, TOKEN_TYPES.REFRESH);
+      assert.equal(decodedRefresh.iss, env.jwt.issuer);
+      assert.equal(decodedRefresh.aud, env.jwt.audience);
+      assert.ok(Number.isInteger(decodedRefresh.iat));
+      assert.ok(Number.isInteger(decodedRefresh.exp));
+      assert.equal(
+        decodedRefresh.exp - decodedRefresh.iat,
+        Math.round(parseDurationToMs(env.jwt.refreshExpiresIn) / 1000)
+      );
+
+      // Refresh token must not verify with access secret
+      assert.throws(() => jwt.verify(refreshToken, env.jwt.accessSecret));
     });
   });
 
@@ -315,6 +396,66 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         .send({ refreshToken });
       assert.equal(response.status, 401);
       assert.equal(response.body.error.code, 'REFRESH_TOKEN_EXPIRED');
+    });
+
+    it('rejects expired, wrongly signed, wrong-issuer, wrong-audience, and wrong-type refresh tokens', async () => {
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        username: 'RefreshClaims',
+        email: 'refresh-claims@example.com',
+        password: 'Password123',
+      });
+      const validRefresh = jwt.verify(reg.body.data.refreshToken, env.jwt.refreshSecret, {
+        issuer: env.jwt.issuer,
+        audience: env.jwt.audience,
+      });
+
+      const baseClaims = {
+        sub: validRefresh.sub,
+        fid: validRefresh.fid,
+        tv: 0,
+        tokenType: TOKEN_TYPES.REFRESH,
+      };
+      const validOptions = { issuer: env.jwt.issuer, audience: env.jwt.audience };
+
+      const expiredJwt = jwt.sign(baseClaims, env.jwt.refreshSecret, {
+        ...validOptions,
+        expiresIn: -1,
+      });
+      const signedWithAccessSecret = jwt.sign(baseClaims, env.jwt.accessSecret, {
+        ...validOptions,
+        expiresIn: '1h',
+      });
+      const wrongIssuerRefresh = jwt.sign(baseClaims, env.jwt.refreshSecret, {
+        issuer: 'wrong-issuer',
+        audience: env.jwt.audience,
+        expiresIn: '1h',
+      });
+      const wrongAudienceRefresh = jwt.sign(baseClaims, env.jwt.refreshSecret, {
+        issuer: env.jwt.issuer,
+        audience: 'wrong-audience',
+        expiresIn: '1h',
+      });
+      const wrongTypeRefresh = jwt.sign(
+        { ...baseClaims, tokenType: TOKEN_TYPES.ACCESS },
+        env.jwt.refreshSecret,
+        { ...validOptions, expiresIn: '1h' }
+      );
+
+      const cases = [
+        { token: expiredJwt, code: 'REFRESH_TOKEN_EXPIRED' },
+        { token: signedWithAccessSecret, code: 'INVALID_REFRESH_TOKEN' },
+        { token: wrongIssuerRefresh, code: 'INVALID_REFRESH_TOKEN' },
+        { token: wrongAudienceRefresh, code: 'INVALID_REFRESH_TOKEN' },
+        { token: wrongTypeRefresh, code: 'INVALID_REFRESH_TOKEN' },
+      ];
+
+      for (const testCase of cases) {
+        const res = await request(app)
+          .post('/api/v1/auth/refresh')
+          .send({ refreshToken: testCase.token });
+        assert.equal(res.status, 401);
+        assert.equal(res.body.error.code, testCase.code);
+      }
     });
 
     it('enforces CSRF double-submit protection when using HTTP-only refresh cookie', async () => {
@@ -482,6 +623,39 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
       const expiredGuest = await request(app)
         .post('/api/v1/auth/guest')
         .send({ username: 'ExpiredGuest' });
+
+      // Verify guest JWT claims & GUEST_SESSION_EXPIRES_IN alignment
+      const decodedGuest = jwt.verify(expiredGuest.body.data.accessToken, env.jwt.accessSecret, {
+        issuer: env.jwt.issuer,
+        audience: env.jwt.audience,
+      });
+      assert.equal(decodedGuest.role, ROLES.GUEST);
+      assert.equal(decodedGuest.isGuest, true);
+      assert.equal(decodedGuest.tokenType, TOKEN_TYPES.ACCESS);
+      assert.equal(
+        decodedGuest.exp - decodedGuest.iat,
+        Math.round(parseDurationToMs(env.jwt.guestExpiresIn) / 1000)
+      );
+
+      // Expired guest JWT is rejected
+      const expiredGuestJwt = jwt.sign(
+        {
+          sub: expiredGuest.body.data.guest.guestId,
+          sessionId: expiredGuest.body.data.guest.guestId,
+          username: 'ExpiredGuest',
+          role: ROLES.GUEST,
+          isGuest: true,
+          tokenType: TOKEN_TYPES.ACCESS,
+        },
+        env.jwt.accessSecret,
+        { issuer: env.jwt.issuer, audience: env.jwt.audience, expiresIn: -1 }
+      );
+      const expiredJwtResponse = await request(app)
+        .get('/api/v1/auth/me')
+        .set('Authorization', `Bearer ${expiredGuestJwt}`);
+      assert.equal(expiredJwtResponse.status, 401);
+      assert.equal(expiredJwtResponse.body.error.code, 'TOKEN_EXPIRED');
+
       await GuestSession.updateOne(
         { guestId: expiredGuest.body.data.guest.guestId },
         { $set: { expiresAt: new Date(Date.now() - 1000) } }
@@ -903,6 +1077,27 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
           resolve();
         });
       });
+
+      // Wrong issuer / audience token rejected on Socket.IO handshake
+      const wrongSocketToken = jwt.sign(
+        {
+          sub: reg.body.data.user.id,
+          sid: 'any-session',
+          role: ROLES.RACER,
+          isGuest: false,
+          tokenType: TOKEN_TYPES.ACCESS,
+        },
+        env.jwt.accessSecret,
+        { issuer: 'external-app', audience: env.jwt.audience, expiresIn: '5m' }
+      );
+      await new Promise((resolve) => {
+        const socket = { handshake: { auth: { token: wrongSocketToken }, headers: {} } };
+        authMiddleware.socketAuthMiddleware(socket, (err) => {
+          assert.ok(err);
+          assert.equal(err.code, 'INVALID_TOKEN');
+          resolve();
+        });
+      });
     });
 
     it('enforces rate limiting on sensitive auth endpoints', async () => {
@@ -926,6 +1121,137 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         .send({ email: 'x@example.com', password: 'Password123' });
       assert.equal(third.status, 429);
       assert.equal(third.body.error.code, 'LOGIN_RATE_LIMIT_EXCEEDED');
+    });
+  });
+
+  describe('JWT Environment Configuration & Production Hardening', () => {
+    const validProdAccess = 'test_only_access_secret_value_at_least_32_characters_long';
+    const validProdRefresh = 'test_only_refresh_secret_value_at_least_32_characters_long';
+
+    it('loads all JWT configuration variables with configured defaults and overrides', () => {
+      const configured = env.createEnv({
+        NODE_ENV: 'production',
+        JWT_ACCESS_SECRET: validProdAccess,
+        JWT_REFRESH_SECRET: validProdRefresh,
+        JWT_ACCESS_EXPIRES_IN: '10m',
+        JWT_REFRESH_EXPIRES_IN: '14d',
+        GUEST_SESSION_EXPIRES_IN: '12h',
+        JWT_ISSUER: 'typerace-auth',
+        JWT_AUDIENCE: 'typerace-api',
+      });
+
+      assert.equal(configured.jwt.accessSecret, validProdAccess);
+      assert.equal(configured.jwt.refreshSecret, validProdRefresh);
+      assert.equal(configured.jwt.accessExpiresIn, '10m');
+      assert.equal(configured.jwt.refreshExpiresIn, '14d');
+      assert.equal(configured.jwt.guestExpiresIn, '12h');
+      assert.equal(configured.jwt.issuer, 'typerace-auth');
+      assert.equal(configured.jwt.audience, 'typerace-api');
+    });
+
+    it('fails in production when required JWT environment variables are missing', () => {
+      assert.throws(
+        () =>
+          env.createEnv({
+            NODE_ENV: 'production',
+            JWT_REFRESH_SECRET: validProdRefresh,
+          }),
+        /Missing or insecure required environment variable: JWT_ACCESS_SECRET/
+      );
+
+      assert.throws(
+        () =>
+          env.createEnv({
+            NODE_ENV: 'production',
+            JWT_ACCESS_SECRET: validProdAccess,
+          }),
+        /Missing or insecure required environment variable: JWT_REFRESH_SECRET/
+      );
+    });
+
+    it('rejects placeholder, short, and duplicate secrets in production', () => {
+      const placeholders = [
+        'change_me',
+        'change_me_access_secret_min_32_chars',
+        'change_me_refresh_secret_min_32_chars',
+        'CHANGE_ME',
+      ];
+
+      for (const placeholder of placeholders) {
+        assert.throws(
+          () =>
+            env.createEnv({
+              NODE_ENV: 'production',
+              JWT_ACCESS_SECRET: placeholder,
+              JWT_REFRESH_SECRET: validProdRefresh,
+            }),
+          /Insecure placeholder value for required environment variable: JWT_ACCESS_SECRET/
+        );
+
+        assert.throws(
+          () =>
+            env.createEnv({
+              NODE_ENV: 'production',
+              JWT_ACCESS_SECRET: validProdAccess,
+              JWT_REFRESH_SECRET: placeholder,
+            }),
+          /Insecure placeholder value for required environment variable: JWT_REFRESH_SECRET/
+        );
+      }
+
+      assert.throws(
+        () =>
+          env.createEnv({
+            NODE_ENV: 'production',
+            JWT_ACCESS_SECRET: 'too_short_secret',
+            JWT_REFRESH_SECRET: validProdRefresh,
+          }),
+        /JWT_ACCESS_SECRET must be at least 32 characters in production/
+      );
+
+      assert.throws(
+        () =>
+          env.createEnv({
+            NODE_ENV: 'production',
+            JWT_ACCESS_SECRET: validProdAccess,
+            JWT_REFRESH_SECRET: validProdAccess,
+          }),
+        /JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct in production/
+      );
+    });
+
+    it('preserves legacy JWT_SECRET fallback for access tokens only without weakening refresh separation', () => {
+      const legacySecret = 'legacy_access_secret_value_at_least_32_characters_long';
+
+      // Legacy JWT_SECRET without JWT_REFRESH_SECRET still fails in production
+      assert.throws(
+        () =>
+          env.createEnv({
+            NODE_ENV: 'production',
+            JWT_SECRET: legacySecret,
+          }),
+        /Missing or insecure required environment variable: JWT_REFRESH_SECRET/
+      );
+
+      // Legacy JWT_SECRET + distinct JWT_REFRESH_SECRET works for accessSecret
+      const legacyCompat = env.createEnv({
+        NODE_ENV: 'production',
+        JWT_SECRET: legacySecret,
+        JWT_REFRESH_SECRET: validProdRefresh,
+      });
+      assert.equal(legacyCompat.jwt.accessSecret, legacySecret);
+      assert.equal(legacyCompat.jwt.refreshSecret, validProdRefresh);
+
+      // Non-production treats placeholders as unset and uses dev-only defaults
+      const devWithPlaceholders = env.createEnv({
+        NODE_ENV: 'development',
+        JWT_SECRET: 'change_me',
+        JWT_ACCESS_SECRET: 'change_me_access_secret_min_32_chars',
+        JWT_REFRESH_SECRET: 'change_me_refresh_secret_min_32_chars',
+      });
+      assert.notEqual(devWithPlaceholders.jwt.accessSecret, 'change_me_access_secret_min_32_chars');
+      assert.notEqual(devWithPlaceholders.jwt.refreshSecret, 'change_me_refresh_secret_min_32_chars');
+      assert.notEqual(devWithPlaceholders.jwt.accessSecret, devWithPlaceholders.jwt.refreshSecret);
     });
   });
 });

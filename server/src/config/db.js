@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const env = require('./env');
 
 let connectionPromise = null;
+const DATABASE_NAME = 'typerace';
 
 mongoose.connection.on('connected', () => {
   const databaseName = mongoose.connection.name || 'configured database';
@@ -25,7 +26,7 @@ mongoose.connection.on('error', (error) => {
  */
 function connectDB(uri = env.mongoUri, options = {}) {
   if (typeof uri !== 'string' || !uri.trim()) {
-    return Promise.reject(new Error('MONGO_URI is not configured.'));
+    return Promise.reject(new Error('MONGODB_URI (or legacy MONGO_URI) is not configured.'));
   }
 
   if (mongoose.connection.readyState === 1) return Promise.resolve(mongoose);
@@ -33,13 +34,14 @@ function connectDB(uri = env.mongoUri, options = {}) {
 
   mongoose.set('strictQuery', true);
   connectionPromise = mongoose
-    .connect(uri, options)
+    // Explicit dbName overrides a database path in the supplied Atlas URI.
+    .connect(uri, { ...options, dbName: DATABASE_NAME })
     .then(() => mongoose)
     .catch(async (error) => {
       await mongoose.disconnect().catch(() => {});
       const errorType = error && error.name ? error.name : 'Error';
       throw new Error(
-        `MongoDB connection failed (${errorType}). Check MONGO_URI, Atlas network access, and database credentials.`
+        `MongoDB connection failed (${errorType}). Check MONGODB_URI (or legacy MONGO_URI), Atlas network access, and database credentials.`
       );
     })
     .finally(() => {
@@ -79,4 +81,5 @@ module.exports = {
   connectDB,
   disconnectDB,
   getDBHealth,
+  DATABASE_NAME,
 };

@@ -80,6 +80,14 @@ const raceResultSchema = new mongoose.Schema(
 
 raceResultSchema.index({ completedAt: -1, wpm: -1 });
 raceResultSchema.index({ userId: 1, completedAt: -1 });
+// One durable result per player and race; legacy documents without an ObjectId raceId are excluded.
+raceResultSchema.index(
+  { raceId: 1, userId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { raceId: { $type: 'objectId' } },
+  }
+);
 
 module.exports =
   mongoose.models.RaceResult || mongoose.model('RaceResult', raceResultSchema);

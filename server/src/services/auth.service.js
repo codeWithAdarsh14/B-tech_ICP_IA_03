@@ -1,5 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const env = require('../config/env');
 const User = require('../models/User');
 const GuestSession = require('../models/GuestSession');
@@ -7,6 +8,7 @@ const RefreshToken = require('../models/RefreshToken');
 const AuditLog = require('../models/AuditLog');
 const {
   ROLES,
+  REGISTERED_ROLES,
   ACCOUNT_STATUS,
   TOKEN_TYPES,
   REVOCATION_REASONS,
@@ -323,8 +325,8 @@ async function loginUser({ email, username, identifier, password, meta = {} }) {
   };
 }
 
-async function refreshAuthSession({ refreshToken, meta = {} }) {
-  if (!refreshToken) {
+async function verifyRefreshToken(refreshToken) {
+  if (!refreshToken || typeof refreshToken !== 'string') {
     throw new UnauthorizedError('Refresh token is required', 'REFRESH_TOKEN_MISSING');
   }
 
@@ -333,6 +335,7 @@ async function refreshAuthSession({ refreshToken, meta = {} }) {
     decoded = jwt.verify(refreshToken, env.jwt.refreshSecret, {
       issuer: env.jwt.issuer,
       audience: env.jwt.audience,
+      algorithms: ['HS256'],
     });
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
@@ -358,6 +361,14 @@ async function refreshAuthSession({ refreshToken, meta = {} }) {
       'Refresh token reuse detected. All sessions in this family have been revoked.',
       'REFRESH_TOKEN_REUSE_DETECTED'
     );
+  }
+
+  if (
+    existingRecord.familyId !== decoded.fid ||
+    existingRecord.userId.toString() !== String(decoded.sub)
+  ) {
+    await revokeTokenFamily(existingRecord.familyId, REVOCATION_REASONS.REUSE_DETECTED);
+    throw new UnauthorizedError('Invalid refresh token session', 'INVALID_REFRESH_TOKEN');
   }
 
   if (existingRecord.expiresAt <= new Date()) {
@@ -390,6 +401,17 @@ async function refreshAuthSession({ refreshToken, meta = {} }) {
     await revokeTokenFamily(existingRecord.familyId, REVOCATION_REASONS.PASSWORD_CHANGED);
     throw new UnauthorizedError('Session has been invalidated', 'SESSION_INVALIDATED');
   }
+
+  return {
+    decoded,
+    existingRecord,
+    tokenHash,
+    user,
+  };
+}
+
+async function refreshAuthSession({ refreshToken, meta = {} }) {
+  const { existingRecord, tokenHash, user } = await verifyRefreshToken(refreshToken);
 
   const nextRefreshSession = await createRefreshSession(user, {
     familyId: existingRecord.familyId,
@@ -660,6 +682,7 @@ async function verifyAccessToken(token) {
     decoded = jwt.verify(token, env.jwt.accessSecret, {
       issuer: env.jwt.issuer,
       audience: env.jwt.audience,
+      algorithms: ['HS256'],
     });
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
@@ -673,6 +696,10 @@ async function verifyAccessToken(token) {
   }
 
   if (decoded.role === ROLES.GUEST) {
+    if (decoded.isGuest === false) {
+      throw new UnauthorizedError('Invalid guest token claims', 'INVALID_TOKEN');
+    }
+
     const guestSession = await GuestSession.findOne({ guestId: decoded.sub });
     if (!guestSession) {
       throw new UnauthorizedError('Guest session not found', 'GUEST_SESSION_INVALID');
@@ -700,6 +727,14 @@ async function verifyAccessToken(token) {
       isGuest: true,
       isBanned: false,
     };
+  }
+
+  if (
+    !REGISTERED_ROLES.includes(decoded.role) ||
+    decoded.isGuest === true ||
+    !mongoose.isValidObjectId(decoded.sub)
+  ) {
+    throw new UnauthorizedError('Invalid token claims', 'INVALID_TOKEN');
   }
 
   const user = await User.findById(decoded.sub).select('+tokenVersion');
@@ -959,6 +994,12 @@ async function listAuditLogs({ page = 1, limit = 25, action, targetId } = {}) {
 
 module.exports = {
   extractBearerToken,
+  signAccessTokenForUser,
+  signAccessTokenForGuest,
+  signRefreshToken,
+  verifyAccessToken,
+  verifyRefreshToken,
+  authenticateToken: verifyAccessToken,
   registerUser,
   loginUser,
   refreshAuthSession,
@@ -968,8 +1009,6 @@ module.exports = {
   requestPasswordReset,
   resetPassword,
   changePassword,
-  verifyAccessToken,
-  authenticateToken: verifyAccessToken,
   getCurrentSessionProfile,
   listUsers,
   getUserByIdForAdmin,

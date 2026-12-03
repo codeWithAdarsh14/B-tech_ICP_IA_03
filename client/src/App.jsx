@@ -3,6 +3,9 @@ import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Navbar } from './components/Navbar';
 import { useRace } from './hooks/useRace';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { AdminLoginPage } from './pages/AdminLoginPage';
+import { AdminUsersPage } from './pages/AdminUsersPage';
+import { AdminRecordsPage } from './pages/AdminRecordsPage';
 import { AuthPage } from './pages/AuthPage';
 import { FlagReviewPage } from './pages/FlagReviewPage';
 import { HomePage } from './pages/HomePage';
@@ -138,15 +141,39 @@ export function App() {
             element={<AuthPage user={user} onAuthSuccess={handleAuthSuccess} />}
           />
           <Route
+            path="/admin/login"
+            element={<AdminLoginPage user={user} onAuthSuccess={handleAuthSuccess} />}
+          />
+          <Route
             path="/admin"
             element={
               <AdminDashboardPage
                 user={user}
                 isAuthLoading={isAuthLoading}
                 onNavigateToFlags={() => navigate('/admin/flags')}
+                onNavigateToUsers={() => navigate('/admin/users')}
+                onNavigateToRooms={() => navigate('/admin/rooms')}
+                onNavigateToRaces={() => navigate('/admin/races')}
+                onNavigateToAuditLogs={() => navigate('/admin/audit-logs')}
                 onNavigateHome={() => navigate('/')}
               />
             }
+          />
+          <Route
+            path="/admin/users"
+            element={<AdminUsersPage user={user} isAuthLoading={isAuthLoading} />}
+          />
+          <Route
+            path="/admin/rooms"
+            element={<AdminRecordsPage kind="rooms" user={user} isAuthLoading={isAuthLoading} />}
+          />
+          <Route
+            path="/admin/races"
+            element={<AdminRecordsPage kind="races" user={user} isAuthLoading={isAuthLoading} />}
+          />
+          <Route
+            path="/admin/audit-logs"
+            element={<AdminRecordsPage kind="audit" user={user} isAuthLoading={isAuthLoading} />}
           />
           <Route
             path="/admin/flags"

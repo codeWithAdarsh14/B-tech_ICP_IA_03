@@ -14,6 +14,7 @@ const {
   ConflictError,
   UnauthorizedError,
 } = require('../utils/member4.helpers');
+const { AUDIT_ACTIONS } = require('../constants/auth.constants');
 
 const VALID_FLAG_STATUSES = ['pending', 'resolved', 'dismissed'];
 const VALID_FLAG_SEVERITIES = ['low', 'medium', 'high', 'critical'];
@@ -94,9 +95,112 @@ function createAdminService(deps = {}) {
       User: models.User,
       RaceResult: models.RaceResult,
       Flag: models.Flag,
+      Room: deps.Room || tryRequire('../models/Room'),
+      Race: deps.Race || tryRequire('../models/Race'),
+      AuditLog: deps.AuditLog || (Object.keys(deps).length === 0 ? tryRequire('../models/AuditLog') : null),
       usersCollection: (models.User.collection && models.User.collection.name) || 'users',
       raceResultsCollection:
         (models.RaceResult.collection && models.RaceResult.collection.name) || 'raceresults',
+    };
+  }
+
+  async function listRooms(options = {}) {
+    const { Room } = getModels();
+    if (!Room) throw new Error('Room model is not configured');
+    const { page, limit, skip } = parsePagination(options, { defaultLimit: 20, maxLimit: 100 });
+    const filter = {};
+    const status = options.status ? String(options.status).trim().toLowerCase() : '';
+    if (status) {
+      if (!['waiting', 'countdown', 'racing', 'finished'].includes(status)) {
+        throw new ValidationError('Invalid room status filter');
+      }
+      filter.status = status;
+    }
+
+    const search = options.search === undefined ? '' : String(options.search).trim();
+    if (search.length > 100) throw new ValidationError('Room search is too long');
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      filter.$or = [
+        { code: regex },
+        { hostId: regex },
+        { 'racers.userId': regex },
+        { 'racers.username': regex },
+      ];
+    }
+
+    const [rooms, total] = await Promise.all([
+      Room.find(filter).sort({ updatedAt: -1, createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Room.countDocuments(filter),
+    ]);
+
+    return {
+      rooms: rooms.map((room) => ({
+        roomId: String(room._id),
+        code: room.code,
+        hostId: String(room.hostId),
+        mode: room.mode,
+        status: room.status,
+        maxRacers: room.maxRacers,
+        racers: (room.racers || []).map((racer) => ({
+          userId: String(racer.userId),
+          username: racer.username,
+          connected: Boolean(racer.connected),
+          joinedAt: racer.joinedAt || null,
+        })),
+        createdAt: room.createdAt || null,
+        updatedAt: room.updatedAt || null,
+      })),
+      pagination: buildPaginationMeta(page, limit, total),
+    };
+  }
+
+  async function listCompletedRaces(options = {}) {
+    const { Race } = getModels();
+    if (!Race) throw new Error('Race model is not configured');
+    const { page, limit, skip } = parsePagination(options, { defaultLimit: 20, maxLimit: 100 });
+    const filter = { status: 'finished' };
+    const search = options.search === undefined ? '' : String(options.search).trim();
+    if (search.length > 100) throw new ValidationError('Race search is too long');
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      const alternatives = [{ targetText: regex }];
+      if (/^[a-f\d]{24}$/i.test(search)) {
+        const mongoose = require('mongoose');
+        const id = new mongoose.Types.ObjectId(search);
+        alternatives.push({ _id: id }, { roomId: id });
+      }
+      filter.$or = alternatives;
+    }
+
+    const [races, total] = await Promise.all([
+      Race.find(filter).sort({ endedAt: -1, createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Race.countDocuments(filter),
+    ]);
+
+    return {
+      races: races.map((race) => ({
+        raceId: String(race._id),
+        roomId: race.roomId ? String(race.roomId) : null,
+        status: race.status,
+        targetText: race.targetText,
+        startedAt: race.startedAt || null,
+        endedAt: race.endedAt || null,
+        durationLimitSeconds: race.durationLimitSeconds,
+        results: (race.results || []).map((result) => ({
+          userId: String(result.userId),
+          netWpm: result.netWpm,
+          grossWpm: result.grossWpm,
+          accuracy: result.accuracy,
+          placement: result.placement,
+          isFlagged: Boolean(result.isFlagged),
+          suspiciousScore: result.suspiciousScore,
+        })),
+        createdAt: race.createdAt || null,
+      })),
+      pagination: buildPaginationMeta(page, limit, total),
     };
   }
 
@@ -446,7 +550,7 @@ function createAdminService(deps = {}) {
       sanitizedNote = trimmed || null;
     }
 
-    const { Flag } = getModels();
+    const { Flag, AuditLog } = getModels();
     const existing = await Flag.findOne({ _id: validatedFlagId, isDeleted: { $ne: true } });
     if (!existing) {
       throw new NotFoundError('Flag record not found');
@@ -473,11 +577,23 @@ function createAdminService(deps = {}) {
       }
     );
 
+    if (AuditLog && typeof AuditLog.create === 'function') {
+      await AuditLog.create({
+        actorId: reviewerId,
+        action: AUDIT_ACTIONS.FLAG_REVIEWED,
+        targetType: 'FLAG',
+        targetId: String(existing._id),
+        details: { status: nextStatus },
+      });
+    }
+
     return getFlagById({ flagId: String(existing._id) });
   }
 
   return {
     getDashboardOverview,
+    listRooms,
+    listCompletedRaces,
     listFlags,
     getFlagById,
     reviewFlag,
@@ -515,6 +631,8 @@ module.exports = {
   createAdminService,
   resolveAuthMiddlewares,
   getDashboardOverview: (...args) => defaultService.getDashboardOverview(...args),
+  listRooms: (...args) => defaultService.listRooms(...args),
+  listCompletedRaces: (...args) => defaultService.listCompletedRaces(...args),
   listFlags: (...args) => defaultService.listFlags(...args),
   getFlagById: (...args) => defaultService.getFlagById(...args),
   reviewFlag: (...args) => defaultService.reviewFlag(...args),

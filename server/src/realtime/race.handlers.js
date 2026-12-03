@@ -11,6 +11,7 @@ const DEFAULT_COUNTDOWN_MS = 3000;
 const PROGRESS_BROADCAST_INTERVAL_MS = 100;
 const POST_FIRST_FINISHER_LIMIT_MS = 120000;
 const MISSING_BATCH_GRACE_MS = 2000;
+const MAX_PERSISTENCE_ATTEMPTS = 3;
 const MAX_KEYS_PER_BATCH = 200;
 const MAX_KEY_LENGTH = 32;
 
@@ -167,7 +168,7 @@ const finalizeRace = async (io, raceId) => {
   }
 
   raceState.finalizing = true;
-  raceState.status = 'finished';
+  raceState.status = 'finishing';
   clearRaceTimers(raceState);
 
   const now = Date.now();
@@ -238,20 +239,13 @@ const finalizeRace = async (io, raceId) => {
   }
 
   try {
-    await Race.findByIdAndUpdate(raceState.raceId, {
-      status: 'finished',
-      endedAt: new Date(now),
-      results: persistedResults,
-    });
-    await Room.findOneAndUpdate(
-      { code: raceState.roomCode },
-      { status: 'finished' }
-    );
-
     const targetWordsCount = raceState.targetText
       ? raceState.targetText.trim().split(/\s+/).filter(Boolean).length
       : 0;
     const targetCharsCount = raceState.targetText ? raceState.targetText.length : 0;
+    const dbRaceId = mongoose.isValidObjectId(String(raceState.raceId))
+      ? new mongoose.Types.ObjectId(String(raceState.raceId))
+      : raceState.raceId;
 
     for (let i = 0; i < rankedScores.length; i += 1) {
       const scored = rankedScores[i];
@@ -261,43 +255,95 @@ const finalizeRace = async (io, raceId) => {
         ? new mongoose.Types.ObjectId(rawUserId)
         : rawUserId;
 
-      const createdRaceResult = await RaceResult.create({
-        raceId: raceState.raceId,
-        userId: dbUserId,
-        wpm: scored.netWpm,
-        rawWpm: scored.grossWpm,
-        accuracy: scored.accuracy,
-        wordsTyped: scored.isFinished ? targetWordsCount : 0,
-        charactersTyped: scored.isFinished ? targetCharsCount : 0,
-        durationMs: scored.durationMs,
-        status: scored.isFinished ? 'completed' : 'abandoned',
-        completed: Boolean(scored.isFinished),
-        isFlagged: Boolean(persisted.isFlagged),
-        disqualified: Boolean(persisted.isFlagged),
-        completedAt: persisted.finishedAt || new Date(now),
-      });
+      const raceResult = await RaceResult.findOneAndUpdate(
+        { raceId: dbRaceId, userId: dbUserId },
+        {
+          $set: {
+            wpm: scored.netWpm,
+            rawWpm: scored.grossWpm,
+            accuracy: scored.accuracy,
+            wordsTyped: scored.isFinished ? targetWordsCount : 0,
+            charactersTyped: scored.isFinished ? targetCharsCount : 0,
+            durationMs: scored.durationMs,
+            status: scored.isFinished ? 'completed' : 'abandoned',
+            completed: Boolean(scored.isFinished),
+            isFlagged: Boolean(persisted.isFlagged),
+            disqualified: Boolean(persisted.isFlagged),
+            completedAt: persisted.finishedAt || new Date(now),
+          },
+          $setOnInsert: { raceId: dbRaceId, userId: dbUserId },
+        },
+        { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+      );
+
+      if (!raceResult) throw new Error('Race result write returned no document');
 
       if (persisted.isFlagged) {
-        await Flag.create({
-          userId: dbUserId,
-          raceId: raceState.raceId,
-          raceResultId: createdRaceResult._id,
-          reason: (persisted.flagReasons && persisted.flagReasons[0]) || 'anti_cheat_flagged',
-          severity: persisted.suspiciousScore >= 80 ? 'high' : 'medium',
-          status: 'pending',
-          details: (persisted.flagReasons || []).join(', ') || 'Flagged by anti-cheat engine',
-          metrics: {
-            observedWpm: scored.netWpm,
-            grossWpm: scored.grossWpm,
-            accuracy: scored.accuracy,
-            suspiciousScore: persisted.suspiciousScore,
+        await Flag.findOneAndUpdate(
+          { raceResultId: raceResult._id },
+          {
+            $setOnInsert: {
+              userId: dbUserId,
+              raceId: dbRaceId,
+              raceResultId: raceResult._id,
+              reason: (persisted.flagReasons && persisted.flagReasons[0]) || 'anti_cheat_flagged',
+              severity: persisted.suspiciousScore >= 80 ? 'high' : 'medium',
+              status: 'pending',
+              details: (persisted.flagReasons || []).join(', ') || 'Flagged by anti-cheat engine',
+              metrics: {
+                observedWpm: scored.netWpm,
+                grossWpm: scored.grossWpm,
+                accuracy: scored.accuracy,
+                suspiciousScore: persisted.suspiciousScore,
+              },
+            },
           },
-        });
+          { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+        );
       }
     }
-  } catch (_err) {
-    // Persistence errors must not block result emission or timer cleanup.
+
+    const updatedRace = await Race.findByIdAndUpdate(
+      raceState.raceId,
+      { status: 'finished', endedAt: new Date(now), results: persistedResults },
+      { new: true, runValidators: true }
+    );
+    if (!updatedRace) throw new Error('Race document was not found during finalization');
+
+    const updatedRoom = await Room.findOneAndUpdate(
+      { code: raceState.roomCode },
+      { status: 'finished' },
+      { new: true, runValidators: true }
+    );
+    if (!updatedRoom) throw new Error('Room document was not found during finalization');
+  } catch (error) {
+    raceState.finalizing = false;
+    raceState.status = 'finishing';
+    raceState.persistenceAttempts = (raceState.persistenceAttempts || 0) + 1;
+    const willRetry = raceState.persistenceAttempts < MAX_PERSISTENCE_ATTEMPTS;
+    console.error(`[Race] Result persistence failed (${error?.name || 'Error'}).`);
+
+    if (io) {
+      io.to(raceState.roomCode).emit('race:persistence:error', {
+        raceId: raceState.raceId,
+        roomCode: raceState.roomCode,
+        code: 'RACE_RESULT_PERSISTENCE_FAILED',
+        retrying: willRetry,
+      });
+    }
+
+    if (willRetry) {
+      raceState.graceTimer = setTimeout(() => {
+        raceState.graceTimer = null;
+        void finalizeRace(io, raceState.raceId);
+      }, 500 * raceState.persistenceAttempts);
+    } else {
+      activeRaces.delete(String(raceState.raceId));
+    }
+    return null;
   }
+
+  raceState.status = 'finished';
 
   const resultPayload = {
     raceId: raceState.raceId,

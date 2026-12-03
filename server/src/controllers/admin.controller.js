@@ -153,6 +153,14 @@ function createAdminController(deps = {}) {
     return sendSuccess(res, data);
   });
 
+  const listRooms = asyncHandler(async (req, res) => {
+    return sendSuccess(res, await adminService.listRooms(req.query || {}));
+  });
+
+  const listCompletedRaces = asyncHandler(async (req, res) => {
+    return sendSuccess(res, await adminService.listCompletedRaces(req.query || {}));
+  });
+
   const getFlagById = asyncHandler(async (req, res) => {
     const flagId = req.params && req.params.flagId;
     const flag = await adminService.getFlagById({ flagId });
@@ -205,6 +213,8 @@ function createAdminController(deps = {}) {
     updateUserRole,
     getAuditLogs,
     getDashboardOverview,
+    listRooms,
+    listCompletedRaces,
     listFlags,
     getFlagById,
     reviewFlag,

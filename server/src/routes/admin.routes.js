@@ -117,6 +117,8 @@ function createAdminRouter(deps = {}) {
 
   // Member 4: Admin dashboard & flag review
   router.get('/dashboard', controller.getDashboardOverview);
+  router.get('/rooms', controller.listRooms);
+  router.get('/races', controller.listCompletedRaces);
   router.get('/flags', controller.listFlags);
   router.get('/flags/:flagId', controller.getFlagById);
   router.patch('/flags/:flagId/review', controller.reviewFlag);

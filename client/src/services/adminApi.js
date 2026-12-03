@@ -92,9 +92,37 @@ export function createAdminApi(options = {}) {
   }
 
   return {
+    listUsers({ search = '', role = '', status = '', page = 1, limit = 20 } = {}) {
+      const qs = buildQueryString({ search, role, status, page, limit });
+      return request('GET', `/users${qs}`);
+    },
+
+    updateUserStatus(userId, { status, reason } = {}) {
+      return request('PATCH', `/users/${encodeURIComponent(userId)}/status`, { status, reason });
+    },
+
+    unbanUser(userId) {
+      return request('PATCH', `/users/${encodeURIComponent(userId)}/unban`, {});
+    },
+
     getDashboardOverview({ activeWindowDays = 7, activityLimit = 10 } = {}) {
       const qs = buildQueryString({ activeWindowDays, activityLimit });
       return request('GET', `/dashboard${qs}`);
+    },
+
+    listRooms({ search = '', status = '', page = 1, limit = 20 } = {}) {
+      const qs = buildQueryString({ search, status, page, limit });
+      return request('GET', `/rooms${qs}`);
+    },
+
+    listCompletedRaces({ search = '', page = 1, limit = 20 } = {}) {
+      const qs = buildQueryString({ search, page, limit });
+      return request('GET', `/races${qs}`);
+    },
+
+    listAuditLogs({ action = '', targetId = '', page = 1, limit = 25 } = {}) {
+      const qs = buildQueryString({ action, targetId, page, limit });
+      return request('GET', `/audit-logs${qs}`);
     },
 
     listFlags({ status = '', severity = '', reason = '', page = 1, limit = 20 } = {}) {

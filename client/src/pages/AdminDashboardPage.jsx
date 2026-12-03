@@ -17,6 +17,10 @@ export function AdminDashboardPage({
   adminApi: injectedApi = null,
   skipGuard = false,
   onNavigateToFlags = null,
+  onNavigateToUsers = null,
+  onNavigateToRooms = null,
+  onNavigateToRaces = null,
+  onNavigateToAuditLogs = null,
   onNavigateHome = null,
 }) {
   const adminApi = useMemo(
@@ -96,6 +100,14 @@ export function AdminDashboardPage({
               Review Flags
             </button>
           )}
+          {onNavigateToUsers && (
+            <button type="button" className="tr-btn tr-btn-secondary" onClick={onNavigateToUsers}>
+              Manage Users
+            </button>
+          )}
+          {onNavigateToRooms && <button type="button" className="tr-btn tr-btn-secondary" onClick={onNavigateToRooms}>View Rooms</button>}
+          {onNavigateToRaces && <button type="button" className="tr-btn tr-btn-secondary" onClick={onNavigateToRaces}>View Races</button>}
+          {onNavigateToAuditLogs && <button type="button" className="tr-btn tr-btn-secondary" onClick={onNavigateToAuditLogs}>Audit Logs</button>}
         </div>
       </header>
 

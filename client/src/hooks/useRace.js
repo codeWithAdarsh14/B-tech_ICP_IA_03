@@ -241,6 +241,7 @@ export function useRace({ user = null, autoConnect = false } = {}) {
       }
 
       pendingBatchesRef.current = [];
+      setSocketError(null);
       setResultsPayload(payload);
       setRacePhase('finished');
       setCountdownMsLeft(0);
@@ -264,6 +265,17 @@ export function useRace({ user = null, autoConnect = false } = {}) {
       });
     };
 
+    const handleRacePersistenceError = (payload = {}) => {
+      if (activeRaceIdRef.current && payload.raceId && payload.raceId !== activeRaceIdRef.current) {
+        return;
+      }
+      setSocketError(
+        payload.retrying
+          ? 'Race results could not be saved yet. The server is retrying.'
+          : 'Race results could not be saved. Please contact an administrator before leaving.'
+      );
+    };
+
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('connect_error', handleConnectError);
@@ -271,6 +283,7 @@ export function useRace({ user = null, autoConnect = false } = {}) {
     socket.on('race:start', handleRaceStart);
     socket.on('race:progress', handleRaceProgress);
     socket.on('race:result', handleRaceResult);
+    socket.on('race:persistence:error', handleRacePersistenceError);
 
     const manager = socket.io;
     if (manager) {
@@ -287,6 +300,7 @@ export function useRace({ user = null, autoConnect = false } = {}) {
       socket.off('race:start', handleRaceStart);
       socket.off('race:progress', handleRaceProgress);
       socket.off('race:result', handleRaceResult);
+      socket.off('race:persistence:error', handleRacePersistenceError);
 
       if (manager) {
         manager.off('reconnect_attempt', handleReconnectAttempt);
