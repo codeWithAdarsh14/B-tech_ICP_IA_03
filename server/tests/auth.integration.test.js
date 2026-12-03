@@ -230,6 +230,31 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
       assert.equal(postCompromiseRes.status, 401);
     });
 
+    it('allows at most one concurrent refresh and revokes the family on replay', async () => {
+      const reg = await request(app).post('/api/v1/auth/register').send({
+        username: 'ParallelRefresh',
+        email: 'parallel-refresh@example.com',
+        password: 'Password123',
+      });
+      const oldToken = reg.body.data.refreshToken;
+
+      const results = await Promise.all([
+        request(app).post('/api/v1/auth/refresh').send({ refreshToken: oldToken }),
+        request(app).post('/api/v1/auth/refresh').send({ refreshToken: oldToken }),
+      ]);
+
+      assert.equal(results.filter((result) => result.status === 200).length, 1);
+      const rejected = results.find((result) => result.status !== 200);
+      assert.ok(rejected);
+      assert.equal(rejected.status, 401);
+      assert.equal(rejected.body.error.code, 'REFRESH_TOKEN_REUSE_DETECTED');
+
+      const initialRecord = await RefreshToken.findOne({ tokenHash: hashToken(oldToken) });
+      const familyRecords = await RefreshToken.find({ familyId: initialRecord.familyId });
+      assert.ok(familyRecords.length >= 2);
+      assert.ok(familyRecords.every((record) => record.isRevoked));
+    });
+
     it('enforces CSRF double-submit protection when using HTTP-only refresh cookie', async () => {
       const reg = await request(app).post('/api/v1/auth/register').send({
         username: 'CookieUser',
@@ -338,6 +363,33 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         .set('Authorization', `Bearer ${guestToken}`);
       assert.equal(oldGuestMe.status, 401);
     });
+
+    it('allows only one concurrent upgrade of a guest session', async () => {
+      const guestRes = await request(app).post('/api/v1/auth/guest').send({ username: 'OneUpgrade' });
+      const guestToken = guestRes.body.data.accessToken;
+
+      const results = await Promise.all([
+        request(app)
+          .post('/api/v1/auth/guest/upgrade')
+          .set('Authorization', `Bearer ${guestToken}`)
+          .send({ username: 'UpgradeRacerA', email: 'upgrade-a@example.com', password: 'Password123' }),
+        request(app)
+          .post('/api/v1/auth/guest/upgrade')
+          .set('Authorization', `Bearer ${guestToken}`)
+          .send({ username: 'UpgradeRacerB', email: 'upgrade-b@example.com', password: 'Password123' }),
+      ]);
+
+      assert.equal(results.filter((result) => result.status === 201).length, 1);
+      const rejected = results.find((result) => result.status !== 201);
+      assert.ok(rejected);
+      assert.equal(rejected.status, 409);
+      assert.equal(rejected.body.error.code, 'GUEST_ALREADY_UPGRADED');
+      assert.equal(await User.countDocuments({}), 1);
+
+      const guest = await GuestSession.findOne({ guestId: guestRes.body.data.guest.guestId });
+      assert.equal(guest.isActive, false);
+      assert.equal(String(guest.upgradedToUserId), results.find((result) => result.status === 201).body.data.user.id);
+    });
   });
 
   describe('Password Reset & Password Change', () => {
@@ -375,6 +427,12 @@ describe('TypeRace Authentication & Authorization Module', { timeout: 120000 }, 
         .post('/api/v1/auth/reset-password')
         .send({ token: rawResetToken, newPassword: 'NewPassword456' });
       assert.equal(resetRes.status, 200);
+
+      const resetReplay = await request(app)
+        .post('/api/v1/auth/reset-password')
+        .send({ token: rawResetToken, newPassword: 'AnotherPassword789' });
+      assert.equal(resetReplay.status, 400);
+      assert.equal(resetReplay.body.error.code, 'INVALID_RESET_TOKEN');
 
       // Old tokens are invalidated
       const meWithOld = await request(app)

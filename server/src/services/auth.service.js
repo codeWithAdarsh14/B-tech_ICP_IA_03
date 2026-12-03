@@ -178,6 +178,26 @@ function generateDefaultGuestUsername() {
   return `Guest_${generateRandomToken(3).toUpperCase()}`;
 }
 
+async function consumeGuestSession(guestSession, userId) {
+  return GuestSession.findOneAndUpdate(
+    {
+      _id: guestSession._id,
+      isActive: true,
+      isBanned: false,
+      upgradedToUserId: null,
+      expiresAt: { $gt: new Date() },
+    },
+    {
+      $set: {
+        isActive: false,
+        upgradedToUserId: userId,
+        upgradedAt: new Date(),
+      },
+    },
+    { new: true }
+  );
+}
+
 async function registerUser({ username, email, password, avatar = null, role, guestToken, meta = {} }) {
   if (role !== undefined && role !== ROLES.RACER) {
     throw new ForbiddenError(
@@ -209,8 +229,13 @@ async function registerUser({ username, email, password, avatar = null, role, gu
     verifiedGuestSession = await GuestSession.findOne({
       guestId: guestContext.guestId,
       isActive: true,
+      isBanned: false,
       upgradedToUserId: null,
+      expiresAt: { $gt: new Date() },
     });
+    if (!verifiedGuestSession) {
+      throw new ConflictError('Guest session has already been upgraded', 'GUEST_ALREADY_UPGRADED');
+    }
   }
 
   const passwordHash = await bcrypt.hash(password, env.security.bcryptSaltRounds);
@@ -241,10 +266,12 @@ async function registerUser({ username, email, password, avatar = null, role, gu
   }
 
   if (verifiedGuestSession) {
-    verifiedGuestSession.isActive = false;
-    verifiedGuestSession.upgradedToUserId = user._id;
-    verifiedGuestSession.upgradedAt = new Date();
-    await verifiedGuestSession.save();
+    const consumedGuest = await consumeGuestSession(verifiedGuestSession, user._id);
+    if (!consumedGuest) {
+      await User.deleteOne({ _id: user._id });
+      throw new ConflictError('Guest session has already been upgraded', 'GUEST_ALREADY_UPGRADED');
+    }
+    verifiedGuestSession = consumedGuest;
   }
 
   const tokens = await issueAuthTokensForUser(user, meta);
@@ -497,10 +524,11 @@ async function upgradeGuestSession({ guestId, username, email, password, avatar 
     lastLoginAt: new Date(),
   });
 
-  guestSession.isActive = false;
-  guestSession.upgradedToUserId = user._id;
-  guestSession.upgradedAt = new Date();
-  await guestSession.save();
+  const consumedGuest = await consumeGuestSession(guestSession, user._id);
+  if (!consumedGuest) {
+    await User.deleteOne({ _id: user._id });
+    throw new ConflictError('Guest session has already been upgraded', 'GUEST_ALREADY_UPGRADED');
+  }
 
   const tokens = await issueAuthTokensForUser(user, meta);
 
@@ -547,29 +575,33 @@ async function requestPasswordReset({ email }) {
 
 async function resetPassword({ token, newPassword }) {
   const tokenHash = hashToken(token);
-  const user = await User.findOne({
-    passwordResetTokenHash: tokenHash,
-    passwordResetExpiresAt: { $gt: new Date() },
-  }).select('+passwordHash +passwordResetTokenHash +passwordResetExpiresAt +tokenVersion');
+  const passwordHash = await bcrypt.hash(newPassword, env.security.bcryptSaltRounds);
+  const now = new Date();
+  const user = await User.findOneAndUpdate(
+    {
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: now },
+      status: ACCOUNT_STATUS.ACTIVE,
+      isBanned: false,
+    },
+    {
+      $set: {
+        passwordHash,
+        passwordChangedAt: now,
+        passwordResetTokenHash: null,
+        passwordResetExpiresAt: null,
+      },
+      $inc: { tokenVersion: 1 },
+    },
+    { new: true }
+  );
 
   if (!user) {
     throw new BadRequestError(
-      'Password reset token is invalid or has expired',
+      'Password reset token is invalid, expired, or no longer usable',
       'INVALID_RESET_TOKEN'
     );
   }
-
-  const accessCheck = user.checkAccountAccess();
-  if (!accessCheck.allowed) {
-    throw new ForbiddenError(accessCheck.message, accessCheck.code);
-  }
-
-  user.passwordHash = await bcrypt.hash(newPassword, env.security.bcryptSaltRounds);
-  user.passwordChangedAt = new Date();
-  user.passwordResetTokenHash = null;
-  user.passwordResetExpiresAt = null;
-  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
-  await user.save();
 
   await revokeAllUserSessions(user._id, REVOCATION_REASONS.PASSWORD_RESET, false);
 
