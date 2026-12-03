@@ -1,8 +1,11 @@
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { connectDB, disconnectDB, getDBHealth } = require('../src/config/db');
+const User = require('../src/models/User');
 
 let mongoServer;
 
@@ -60,6 +63,30 @@ test('reuses one Mongoose connection and reports health', async () => {
     readyState: 1,
     database: 'typerace',
   });
+
+  const username = `db_probe_${crypto.randomBytes(4).toString('hex')}`;
+  const saved = await User.create({
+    username,
+    usernameLower: username.toLowerCase(),
+    email: `${username}@example.test`,
+    passwordHash: await bcrypt.hash('TestPassword123', 4),
+  });
+  const id = saved._id;
+
+  // A new Mongoose connection sees the document saved through the previous one.
+  await disconnectDB();
+  await connectDB(uri);
+  const persisted = await User.findById(id).select('+passwordHash');
+  assert.ok(persisted);
+  assert.equal(persisted.username, username);
+  assert.ok(persisted.passwordHash.startsWith('$2'));
+
+  persisted.username = `${username}_upd`;
+  await persisted.save();
+  assert.equal((await User.findById(id)).username, `${username}_upd`);
+
+  await User.deleteOne({ _id: id });
+  assert.equal(await User.findById(id), null);
 });
 
 test('reports disconnected state after clean shutdown', async () => {
