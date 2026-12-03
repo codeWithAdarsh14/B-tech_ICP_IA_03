@@ -28,15 +28,17 @@ function createApp(options = {}) {
     })
   );
 
-  app.use(express.json({ limit: '16kb' }));
-  app.use(express.urlencoded({ extended: false, limit: '16kb' }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '1mb' }));
   app.use(cookieParser());
 
   app.get('/api/v1/health', (_req, res) => {
     res.status(200).json({
       success: true,
+      ok: true,
       service: 'typerace-server',
-      status: 'ok',
+      status: 'healthy',
+      timestamp: new Date().toISOString(),
     });
   });
 
