@@ -3,6 +3,7 @@ const helmet = require('helmet');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const env = require('./config/env');
+const { getDBHealth } = require('./config/db');
 const authMiddleware = require('./middlewares/auth.middleware');
 const { createAuthRouter } = require('./routes/auth.routes');
 const adminRoutes = require('./routes/admin.routes');
@@ -21,12 +22,7 @@ function createApp(options = {}) {
   app.use(helmet());
   app.use(
     cors({
-      origin(origin, callback) {
-        if (!origin || env.allowedOrigins.includes(origin)) {
-          return callback(null, true);
-        }
-        return callback(new Error('Origin not allowed by CORS'));
-      },
+      origin: env.corsOriginValidator,
       credentials: true,
     })
   );
@@ -36,11 +32,14 @@ function createApp(options = {}) {
   app.use(cookieParser());
 
   app.get('/api/v1/health', (_req, res) => {
-    res.status(200).json({
-      success: true,
-      ok: true,
+    const db = getDBHealth();
+    const isHealthy = db.connected;
+    res.status(isHealthy ? 200 : 503).json({
+      success: isHealthy,
+      ok: isHealthy,
       service: 'typerace-server',
-      status: 'healthy',
+      status: isHealthy ? 'healthy' : 'degraded',
+      database: db,
       timestamp: new Date().toISOString(),
     });
   });

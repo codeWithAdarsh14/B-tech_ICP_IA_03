@@ -8,9 +8,58 @@ const NODE_ENV = process.env.NODE_ENV || 'development';
 const isProduction = NODE_ENV === 'production';
 const isTest = NODE_ENV === 'test';
 
+const DEV_ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5174',
+];
+
 function parsePositiveInt(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseNonNegativeInt(value, fallback) {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function normalizeOrigin(origin) {
+  return typeof origin === 'string' ? origin.trim().replace(/\/+$/, '') : '';
+}
+
+function resolveAllowedOrigins({
+  nodeEnv = NODE_ENV,
+  corsOrigins = process.env.CORS_ORIGINS,
+  clientUrl = process.env.CLIENT_URL,
+} = {}) {
+  const prod = nodeEnv === 'production';
+  const raw = corsOrigins || clientUrl || '';
+  const configured = raw
+    .split(',')
+    .map(normalizeOrigin)
+    .filter((origin) => Boolean(origin) && origin !== '*');
+
+  if (prod) {
+    return configured.length > 0 ? Array.from(new Set(configured)) : ['http://localhost:5173'];
+  }
+
+  return Array.from(new Set([...configured, ...DEV_ALLOWED_ORIGINS]));
+}
+
+function createCorsOriginValidator(allowedOriginsList) {
+  const allowedSet = new Set(allowedOriginsList);
+  return (origin, callback) => {
+    if (!origin) {
+      return callback(null, true);
+    }
+    const normalized = normalizeOrigin(origin);
+    if (allowedSet.has(normalized)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin not allowed by CORS'));
+  };
 }
 
 function resolveSecret(primaryEnvName, fallbackEnvName, devDefault) {
@@ -40,11 +89,17 @@ const env = {
   port: parsePositiveInt(process.env.PORT, 5000),
   // MONGODB_URI is the documented name; retain MONGO_URI for existing deployments.
   mongoUri: process.env.MONGODB_URI || process.env.MONGO_URI || '',
-  clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
-  allowedOrigins: (process.env.CORS_ORIGINS || process.env.CLIENT_URL || 'http://localhost:5173')
+  mongoDnsServers: (process.env.MONGODB_DNS_SERVERS || '')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((server) => server.trim())
     .filter(Boolean),
+  mongoServerSelectionTimeoutMs: parsePositiveInt(
+    process.env.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
+    10000
+  ),
+  mongoConnectRetries: parseNonNegativeInt(process.env.MONGODB_CONNECT_RETRIES, 2),
+  clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
+  allowedOrigins: resolveAllowedOrigins(),
 
   jwt: {
     accessSecret: resolveSecret(
@@ -87,5 +142,10 @@ const env = {
     guestMax: parsePositiveInt(process.env.RATE_LIMIT_GUEST_MAX, 30),
   },
 };
+
+env.DEV_ALLOWED_ORIGINS = DEV_ALLOWED_ORIGINS;
+env.resolveAllowedOrigins = resolveAllowedOrigins;
+env.createCorsOriginValidator = createCorsOriginValidator;
+env.corsOriginValidator = createCorsOriginValidator(env.allowedOrigins);
 
 module.exports = env;
