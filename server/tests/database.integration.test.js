@@ -3,8 +3,10 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
+const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const { connectDB, disconnectDB, getDBHealth } = require('../src/config/db');
+const { connectDB, disconnectDB, getDBHealth, classifyMongoError } = require('../src/config/db');
+const app = require('../src/app');
 const User = require('../src/models/User');
 
 let mongoServer;
@@ -93,4 +95,56 @@ test('reports disconnected state after clean shutdown', async () => {
   await disconnectDB();
   assert.equal(getDBHealth().connected, false);
   assert.equal(getDBHealth().readyState, 0);
+
+  const res = await request(app).get('/api/v1/health');
+  assert.equal(res.status, 503);
+  assert.equal(res.body.ok, false);
+  assert.equal(res.body.status, 'degraded');
+  assert.equal(res.body.database.connected, false);
+});
+
+test('rejects URI containing template placeholders', async () => {
+  await assert.rejects(
+    connectDB('mongodb+srv://<username>:<password>@<cluster-host>/typerace'),
+    /template placeholders/
+  );
+  assert.equal(mongoose.connection.readyState, 0);
+});
+
+test('classifies DNS, auth, timeout, and network errors without leaking credentials', () => {
+  const dnsErr = classifyMongoError(
+    Object.assign(new Error('querySrv ECONNREFUSED _mongodb._tcp.cluster.example.net'), {
+      code: 'ECONNREFUSED',
+    })
+  );
+  assert.equal(dnsErr.category, 'DNS_ERROR');
+  assert.equal(dnsErr.retryable, false);
+
+  const authErr = classifyMongoError(
+    Object.assign(new Error('bad auth : authentication failed for mongodb+srv://u:secret@h/typerace'), {
+      name: 'MongoServerError',
+      code: 18,
+      codeName: 'AuthenticationFailed',
+    })
+  );
+  assert.equal(authErr.category, 'AUTH_ERROR');
+  assert.equal(authErr.retryable, false);
+  assert.doesNotMatch(authErr.message, /secret/);
+
+  const timeoutErr = classifyMongoError(
+    Object.assign(new Error('Server selection timed out after 10000 ms'), {
+      name: 'MongoServerSelectionError',
+    })
+  );
+  assert.equal(timeoutErr.category, 'TIMEOUT_ERROR');
+  assert.equal(timeoutErr.retryable, true);
+
+  const networkErr = classifyMongoError(
+    Object.assign(new Error('connect ECONNRESET'), {
+      name: 'MongoNetworkError',
+      code: 'ECONNRESET',
+    })
+  );
+  assert.equal(networkErr.category, 'NETWORK_ERROR');
+  assert.equal(networkErr.retryable, true);
 });
