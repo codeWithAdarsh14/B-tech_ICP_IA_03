@@ -63,6 +63,7 @@ const registerSchema = z
     username: usernameSchema,
     email: emailSchema,
     password: passwordSchema,
+    displayName: z.string().trim().max(50).optional(),
     avatar: avatarSchema,
     role: z.string().optional(),
     guestToken: z.string().trim().min(1).optional(),

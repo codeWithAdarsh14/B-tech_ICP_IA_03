@@ -478,6 +478,7 @@ async function createGuestSession({ username, meta = {} } = {}) {
 
   return {
     guest: guestSession.toSafeJSON(),
+    user: guestSession.toSafeJSON(),
     accessToken,
     tokenType: 'Bearer',
     expiresIn: env.jwt.guestExpiresIn,
