@@ -1,31 +1,33 @@
-require('dotenv').config();
-
 const http = require('http');
-const mongoose = require('mongoose');
 const { Server } = require('socket.io');
-
+const env = require('./config/env');
+const { connectDB, disconnectDB } = require('./config/db');
 const app = require('./app');
+const { socketAuthMiddleware } = require('./middlewares/auth.middleware');
 const roomManager = require('./services/room.manager');
 const { registerRoomHandlers } = require('./realtime/rooms.handlers');
 const raceHandlers = require('./realtime/race.handlers');
 
-const PORT = Number(process.env.PORT) || 5000;
-const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
-const MONGO_URI = process.env.MONGO_URI;
-
-const createSocketServer = (httpServer) => {
+function createRealtimeServer(httpServer) {
   const io = new Server(httpServer, {
     cors: {
-      origin: CLIENT_URL,
+      origin: env.allowedOrigins,
       methods: ['GET', 'POST'],
       credentials: true,
     },
   });
 
-  // Member 3's Socket.IO authentication middleware should be registered via io.use(...)
-  // before connection handlers so socket.user is populated on every socket.
+  // Shared authentication middleware for all Socket.IO connections
+  io.use(socketAuthMiddleware);
 
   io.on('connection', (socket) => {
+    socket.emit('auth:verified', {
+      userId: socket.user.userId,
+      username: socket.user.username,
+      role: socket.user.role,
+      isGuest: socket.user.isGuest,
+    });
+
     registerRoomHandlers(io, socket, {
       onMatchmakingReady: async (roomState, meta = {}) => {
         if (!roomState || meta.error) {
@@ -39,18 +41,12 @@ const createSocketServer = (httpServer) => {
   });
 
   return io;
-};
+}
 
-const startServer = async () => {
-  if (!MONGO_URI) {
-    console.error('MONGO_URI environment variable is required.');
-    process.exit(1);
-  }
-
-  await mongoose.connect(MONGO_URI);
-
+async function startServer() {
+  await connectDB();
   const server = http.createServer(app);
-  const io = createSocketServer(server);
+  const io = createRealtimeServer(server);
 
   let shuttingDown = false;
   const shutdown = async (signal) => {
@@ -73,28 +69,29 @@ const startServer = async () => {
       });
     });
 
-    await mongoose.connection.close();
+    await disconnectDB();
     process.exit(0);
   };
 
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-  server.listen(PORT, () => {
-    console.log(`TypeRace server listening on port ${PORT}`);
+  server.listen(env.port, () => {
+    console.log(`[TypeRace Server] Listening on port ${env.port} (${env.nodeEnv})`);
   });
 
-  return { server, io };
-};
+  return { server, httpServer: server, io };
+}
 
 if (require.main === module) {
   startServer().catch((err) => {
-    console.error('Failed to start TypeRace server:', err);
+    console.error('[TypeRace Server] Failed to start:', err);
     process.exit(1);
   });
 }
 
 module.exports = {
-  createSocketServer,
+  createRealtimeServer,
+  createSocketServer: createRealtimeServer,
   startServer,
 };

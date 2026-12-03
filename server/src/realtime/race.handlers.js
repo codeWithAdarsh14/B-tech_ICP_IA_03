@@ -1,6 +1,9 @@
+const mongoose = require('mongoose');
 const Race = require('../models/Race');
 const Room = require('../models/Room');
 const Keystroke = require('../models/Keystroke');
+const RaceResult = require('../models/RaceResult');
+const Flag = require('../models/Flag');
 const scoringService = require('../services/scoring.service');
 const anticheatService = require('../services/anticheat.service');
 
@@ -244,6 +247,54 @@ const finalizeRace = async (io, raceId) => {
       { code: raceState.roomCode },
       { status: 'finished' }
     );
+
+    const targetWordsCount = raceState.targetText
+      ? raceState.targetText.trim().split(/\s+/).filter(Boolean).length
+      : 0;
+    const targetCharsCount = raceState.targetText ? raceState.targetText.length : 0;
+
+    for (let i = 0; i < rankedScores.length; i += 1) {
+      const scored = rankedScores[i];
+      const persisted = persistedResults[i];
+      const rawUserId = String(scored.racerId);
+      const dbUserId = mongoose.isValidObjectId(rawUserId)
+        ? new mongoose.Types.ObjectId(rawUserId)
+        : rawUserId;
+
+      const createdRaceResult = await RaceResult.create({
+        raceId: raceState.raceId,
+        userId: dbUserId,
+        wpm: scored.netWpm,
+        rawWpm: scored.grossWpm,
+        accuracy: scored.accuracy,
+        wordsTyped: scored.isFinished ? targetWordsCount : 0,
+        charactersTyped: scored.isFinished ? targetCharsCount : 0,
+        durationMs: scored.durationMs,
+        status: scored.isFinished ? 'completed' : 'abandoned',
+        completed: Boolean(scored.isFinished),
+        isFlagged: Boolean(persisted.isFlagged),
+        disqualified: Boolean(persisted.isFlagged),
+        completedAt: persisted.finishedAt || new Date(now),
+      });
+
+      if (persisted.isFlagged) {
+        await Flag.create({
+          userId: dbUserId,
+          raceId: raceState.raceId,
+          raceResultId: createdRaceResult._id,
+          reason: (persisted.flagReasons && persisted.flagReasons[0]) || 'anti_cheat_flagged',
+          severity: persisted.suspiciousScore >= 80 ? 'high' : 'medium',
+          status: 'pending',
+          details: (persisted.flagReasons || []).join(', ') || 'Flagged by anti-cheat engine',
+          metrics: {
+            observedWpm: scored.netWpm,
+            grossWpm: scored.grossWpm,
+            accuracy: scored.accuracy,
+            suspiciousScore: persisted.suspiciousScore,
+          },
+        });
+      }
+    }
   } catch (_err) {
     // Persistence errors must not block result emission or timer cleanup.
   }

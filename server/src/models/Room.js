@@ -5,9 +5,9 @@ const MAX_ROOM_RACERS = 8;
 const roomRacerSchema = new mongoose.Schema(
   {
     userId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
+      type: String,
       required: true,
+      trim: true,
     },
     username: {
       type: String,
@@ -41,9 +41,9 @@ const roomSchema = new mongoose.Schema(
       maxlength: 16,
     },
     hostId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
+      type: String,
       required: true,
+      trim: true,
     },
     mode: {
       type: String,

@@ -82,7 +82,7 @@ export function App() {
     autoConnect: Boolean(user && getStoredToken()),
   });
 
-  // Normalize admin flag across Member 1 (`ADMIN`) and Member 4 (`admin` / `isAdmin`)
+  // Normalize admin flag across Member 3 (`ADMIN`) and Member 4 (`admin` / `isAdmin`)
   const adminUser = useMemo(() => {
     if (!user) return null;
     const isAdmin =
