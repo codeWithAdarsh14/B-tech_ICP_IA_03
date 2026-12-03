@@ -5,9 +5,9 @@ const RACE_DURATION_LIMIT_SECONDS = 120;
 const raceResultSchema = new mongoose.Schema(
   {
     userId: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
+      type: String,
       required: true,
+      trim: true,
     },
     netWpm: {
       type: Number,
