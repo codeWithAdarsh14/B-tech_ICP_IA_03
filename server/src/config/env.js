@@ -38,13 +38,15 @@ function resolveAllowedOrigins({
   corsOrigins = process.env.CORS_ORIGINS,
   clientUrl = process.env.CLIENT_URL,
 } = {}) {
-  const configured = (corsOrigins || clientUrl || '')
+  const configured = [corsOrigins, clientUrl]
+    .filter(Boolean)
+    .join(',')
     .split(',')
     .map(normalizeOrigin)
     .filter((origin) => origin && origin !== '*');
 
   if (nodeEnv === 'production') {
-    return configured.length > 0 ? Array.from(new Set(configured)) : ['http://localhost:5173'];
+    return Array.from(new Set(configured));
   }
 
   return Array.from(new Set([...configured, ...DEV_ALLOWED_ORIGINS]));
@@ -133,7 +135,8 @@ function createEnv(sourceEnv = process.env) {
     throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct in production');
   }
 
-  const clientUrl = sourceEnv.CLIENT_URL || 'http://localhost:5173';
+  const clientUrl =
+    sourceEnv.CLIENT_URL || (nodeEnv === 'production' ? '' : 'http://localhost:5173');
 
   return {
     nodeEnv,
@@ -192,7 +195,7 @@ function createEnv(sourceEnv = process.env) {
         sourceEnv.COOKIE_SECURE !== undefined
           ? sourceEnv.COOKIE_SECURE === 'true'
           : isProduction,
-      cookieSameSite: sourceEnv.COOKIE_SAME_SITE || (isProduction ? 'strict' : 'lax'),
+      cookieSameSite: sourceEnv.COOKIE_SAME_SITE || (isProduction ? 'none' : 'lax'),
       exposeResetTokenInDev: sourceEnv.EXPOSE_RESET_TOKEN_IN_DEV === 'true',
     },
 

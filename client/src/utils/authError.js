@@ -10,6 +10,10 @@ export function getAuthErrorMessage(error, action = 'authentication') {
     return PUBLIC_AUTH_ERRORS[error.code];
   }
 
+  if (error?.code === 'DATABASE_UNAVAILABLE' || error?.status === 503) {
+    return 'The authentication database is temporarily unavailable. Please try again shortly.';
+  }
+
   if (error?.status === 400 && error?.code === 'VALIDATION_ERROR' && error.message) {
     return error.message;
   }
@@ -26,10 +30,18 @@ export function getAuthErrorMessage(error, action = 'authentication') {
     return 'This account conflicts with an existing record.';
   }
 
-  if (!error?.status || error.status >= 500) {
+  if (error?.status === 404) {
+    return 'The authentication service route is unavailable. The backend may need to be deployed again.';
+  }
+
+  if (error?.status >= 500) {
+    return 'The authentication service encountered a server error. Please try again shortly.';
+  }
+
+  if (!error?.status) {
     return action === 'register'
-      ? 'Registration is temporarily unavailable. Please try again.'
-      : 'Authentication is temporarily unavailable. Please try again.';
+      ? 'Cannot reach the registration service. Check your connection or server CORS configuration, then try again.'
+      : 'Cannot reach the authentication service. Check your connection or server CORS configuration, then try again.';
   }
 
   return 'The authentication request could not be completed. Please check your details.';
