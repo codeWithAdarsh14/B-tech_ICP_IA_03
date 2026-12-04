@@ -25,10 +25,19 @@ test('does not show internal server or network errors to the user', () => {
     { status: 500, message: 'MongoServerError: private database details' },
     'register'
   );
-  assert.equal(serverError, 'Registration is temporarily unavailable. Please try again.');
+  assert.equal(serverError, 'The authentication service encountered a server error. Please try again shortly.');
   assert.doesNotMatch(serverError, /MongoServerError|private database details/);
+  assert.match(getAuthErrorMessage(new Error('Failed to fetch'), 'register'), /connection or server CORS/);
+});
+
+test('distinguishes missing routes, invalid credentials, and database outages safely', () => {
+  assert.match(getAuthErrorMessage({ status: 404, code: 'ROUTE_NOT_FOUND' }), /route is unavailable/);
   assert.equal(
-    getAuthErrorMessage(new Error('Failed to fetch'), 'register'),
-    'Registration is temporarily unavailable. Please try again.'
+    getAuthErrorMessage({ status: 503, code: 'DATABASE_UNAVAILABLE', message: 'private Mongo detail' }),
+    'The authentication database is temporarily unavailable. Please try again shortly.'
+  );
+  assert.equal(
+    getAuthErrorMessage({ status: 401 }),
+    'The supplied credentials could not be verified.'
   );
 });

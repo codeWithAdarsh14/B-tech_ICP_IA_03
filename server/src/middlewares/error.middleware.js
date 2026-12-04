@@ -1,6 +1,15 @@
 const env = require('../config/env');
 const { AppError } = require('../utils/errors');
 
+const DATABASE_UNAVAILABLE_NAMES = new Set([
+  'MongooseServerSelectionError',
+  'MongoServerSelectionError',
+  'MongoNetworkError',
+  'MongoNetworkTimeoutError',
+  'MongoNotConnectedError',
+  'MongoPoolClearedError',
+]);
+
 function notFoundHandler(req, res) {
   res.status(404).json({
     success: false,
@@ -68,6 +77,19 @@ function errorHandler(err, _req, res, _next) {
       error: {
         code: 'INVALID_JSON',
         message: 'Malformed JSON request body',
+      },
+    });
+  }
+
+  if (
+    DATABASE_UNAVAILABLE_NAMES.has(err?.name) ||
+    (err?.name === 'MongooseError' && /buffering timed out/i.test(err?.message || ''))
+  ) {
+    return res.status(503).json({
+      success: false,
+      error: {
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'The database is temporarily unavailable. Please try again shortly.',
       },
     });
   }

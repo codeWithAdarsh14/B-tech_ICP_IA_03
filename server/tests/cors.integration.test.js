@@ -91,6 +91,7 @@ test('Production CORS restricts to configured origins and never allows wildcard'
   const prodOrigins = env.resolveAllowedOrigins({
     nodeEnv: 'production',
     corsOrigins: 'https://typerace.example.com, *',
+    clientUrl: '',
   });
   assert.deepEqual(prodOrigins, ['https://typerace.example.com']);
   assert.ok(!prodOrigins.includes('*'));
@@ -104,6 +105,72 @@ test('Production CORS restricts to configured origins and never allows wildcard'
   validator('http://localhost:5174', (err) => {
     assert.match(err.message, /Origin not allowed by CORS/);
   });
+});
+
+test('Production CORS includes CLIENT_URL alongside any explicit CORS_ORIGINS', () => {
+  const prodOrigins = env.resolveAllowedOrigins({
+    nodeEnv: 'production',
+    corsOrigins: 'https://admin.example.com',
+    clientUrl: 'https://b-tech-icp-ia-03.vercel.app/',
+  });
+
+  assert.deepEqual(prodOrigins, [
+    'https://admin.example.com',
+    'https://b-tech-icp-ia-03.vercel.app',
+  ]);
+
+  const validator = env.createCorsOriginValidator(prodOrigins);
+  validator('https://b-tech-icp-ia-03.vercel.app', (err, allowed) => {
+    assert.equal(err, null);
+    assert.equal(allowed, true);
+  });
+});
+
+test('Express accepts a credentialed preflight from the production frontend origin', async () => {
+  const originalValidator = env.corsOriginValidator;
+  const productionOrigins = env.resolveAllowedOrigins({
+    nodeEnv: 'production',
+    clientUrl: 'https://b-tech-icp-ia-03.vercel.app',
+    corsOrigins: '',
+  });
+  env.corsOriginValidator = env.createCorsOriginValidator(productionOrigins);
+
+  try {
+    const productionApp = app.createApp();
+    const response = await request(productionApp)
+      .options('/api/v1/auth/register')
+      .set('Origin', 'https://b-tech-icp-ia-03.vercel.app')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type,authorization');
+
+    assert.equal(response.status, 204);
+    assert.equal(
+      response.headers['access-control-allow-origin'],
+      'https://b-tech-icp-ia-03.vercel.app'
+    );
+    assert.equal(response.headers['access-control-allow-credentials'], 'true');
+  } finally {
+    env.corsOriginValidator = originalValidator;
+  }
+});
+
+test('Production CORS does not fall back to a localhost origin when unconfigured', () => {
+  assert.deepEqual(
+    env.resolveAllowedOrigins({ nodeEnv: 'production', corsOrigins: '', clientUrl: '' }),
+    []
+  );
+});
+
+test('Production cross-origin auth cookies default to SameSite=None and Secure', () => {
+  const productionEnv = env.createEnv({
+    NODE_ENV: 'production',
+    JWT_ACCESS_SECRET: 'a'.repeat(40),
+    JWT_REFRESH_SECRET: 'b'.repeat(40),
+    CLIENT_URL: 'https://b-tech-icp-ia-03.vercel.app',
+  });
+
+  assert.equal(productionEnv.security.cookieSameSite, 'none');
+  assert.equal(productionEnv.security.cookieSecure, true);
 });
 
 test('Socket.IO CORS allows localhost:5174 and rejects disallowed origins', async () => {
