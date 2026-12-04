@@ -30,6 +30,9 @@ function createProfileStatsRouter(deps = {}) {
 
   router.get('/me', requireAuth, controller.getMyProfileStatistics);
   router.get('/me/heatmap', requireAuth, controller.getMyTypingHeatmap);
+  router.get('/me/history', requireAuth, controller.getMyRaceHistory);
+  router.get('/me/races/:raceId', requireAuth, controller.getMyRaceReport);
+  router.get('/me/achievements', requireAuth, controller.getMyAchievements);
   router.get('/profile/:userId', controller.getUserProfileStatistics);
   router.get('/profile/:userId/heatmap', controller.getUserTypingHeatmap);
 

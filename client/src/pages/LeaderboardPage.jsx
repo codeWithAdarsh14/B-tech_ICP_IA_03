@@ -12,6 +12,7 @@ export function LeaderboardPage({ user = null }) {
   const [payload, setPayload] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [search, setSearch] = useState('');
 
   const userId = user?.userId || user?.id || user?._id || null;
 
@@ -21,15 +22,15 @@ export function LeaderboardPage({ user = null }) {
     try {
       const data =
         scope === 'daily'
-          ? await leaderboardApi.getDaily({ date, page, limit: 20, userId })
-          : await leaderboardApi.getAllTime({ page, limit: 20, userId });
+          ? await leaderboardApi.getDaily({ date, page, limit: 20, userId, search })
+          : await leaderboardApi.getAllTime({ page, limit: 20, userId, search });
       setPayload(data);
     } catch (err) {
       setError(err.message || 'Failed to load leaderboard.');
     } finally {
       setIsLoading(false);
     }
-  }, [date, page, scope, userId]);
+  }, [date, page, scope, search, userId]);
 
   useEffect(() => {
     loadLeaderboard();
@@ -51,6 +52,10 @@ export function LeaderboardPage({ user = null }) {
         </div>
 
         <div className="tr-leaderboard-controls">
+          <label className="tr-field tr-field--inline">
+            <span>Search player</span>
+            <input value={search} maxLength={40} placeholder="Username" onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+          </label>
           <div className="tr-segmented" role="tablist" aria-label="Leaderboard scope">
             <button
               type="button"
@@ -100,7 +105,7 @@ export function LeaderboardPage({ user = null }) {
             Your {scope === 'daily' ? 'Daily' : 'All-Time'} Rank:{' '}
             <strong>#{currentUserEntry.rank}</strong> · Best{' '}
             <strong>{currentUserEntry.bestWpm} WPM</strong> (
-            {Number(currentUserEntry.bestAccuracy || 0).toFixed(1)}% accuracy)
+            {Number(currentUserEntry.highestAccuracy ?? currentUserEntry.bestAccuracy ?? 0).toFixed(1)}% best accuracy)
           </span>
         </div>
       )}
@@ -136,10 +141,12 @@ export function LeaderboardPage({ user = null }) {
                   <tr>
                     <th>Rank</th>
                     <th>Player</th>
-                    <th>Best WPM</th>
-                    <th>Accuracy</th>
-                    <th>Raw WPM</th>
                     <th>Races</th>
+                    <th>Best WPM</th>
+                    <th>Average WPM</th>
+                    <th>Best Accuracy</th>
+                    <th>Wins</th>
+                    <th>Total Score</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -167,12 +174,12 @@ export function LeaderboardPage({ user = null }) {
                             {isSelf && <span className="tr-badge tr-badge--self">YOU</span>}
                           </div>
                         </td>
-                        <td>
-                          <strong className="tr-text-primary">{entry.bestWpm}</strong>
-                        </td>
-                        <td>{Number(entry.bestAccuracy || 0).toFixed(1)}%</td>
-                        <td>{entry.bestRawWpm ?? '—'}</td>
-                        <td>{entry.racesCount ?? '—'}</td>
+                        <td>{entry.totalRaces ?? entry.racesCompleted ?? 0}</td>
+                        <td><strong className="tr-text-primary">{entry.bestWpm}</strong></td>
+                        <td>{Number(entry.averageWpm || 0).toFixed(1)}</td>
+                        <td>{Number(entry.highestAccuracy ?? entry.bestAccuracy ?? 0).toFixed(1)}%</td>
+                        <td>{entry.totalWins ?? 0}</td>
+                        <td>{entry.totalScore ?? 0}</td>
                       </tr>
                     );
                   })}

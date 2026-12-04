@@ -1,9 +1,11 @@
 const { test, before, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { connectDB, disconnectDB } = require('../src/config/db');
 const Room = require('../src/models/Room');
 const Race = require('../src/models/Race');
+const RaceResult = require('../src/models/RaceResult');
 const roomManager = require('../src/services/room.manager');
 const raceHandlers = require('../src/realtime/race.handlers');
 
@@ -19,6 +21,7 @@ afterEach(async () => {
   raceHandlers.clearAllRaceTimers();
   await Room.deleteMany({});
   await Race.deleteMany({});
+  await RaceResult.deleteMany({});
 });
 
 after(async () => {
@@ -103,6 +106,29 @@ test('enforces readiness before starting 5-second countdown and supports cancel 
   const duplicate = await raceHandlers.startRaceForRoom(io, p2Ready.room);
   assert.equal(duplicate.raceId, startEvents[0].payload.raceId);
   assert.equal(events.filter((e) => e.event === 'race:start').length, 1);
+});
+
+test('readies the same finished room for a fresh race without overwriting prior race history', async () => {
+  const user1 = { userId: 'again-host', username: 'Host' };
+  const user2 = { userId: 'again-player', username: 'Player' };
+  const io = createMockIo([]);
+  const roomState = await roomManager.createRoom({ user: user1, mode: 'private', maxRacers: 4 });
+  await roomManager.joinRoomByCode({ code: roomState.code, user: user2 });
+  const previousRace = await Race.create({ roomId: roomState.roomId, targetText: 'Previous race remains saved', status: 'finished', startedAt: new Date(Date.now() - 5000), endedAt: new Date() });
+  const previousResult = await RaceResult.create({ raceId: previousRace._id, userId: user1.userId, wpm: 42, rawWpm: 46, accuracy: 97, completed: true, status: 'completed' });
+  await Room.updateOne({ code: roomState.code }, { $set: { status: 'finished', currentRaceId: previousRace._id } });
+
+  const startAgain = async (state) => raceHandlers.startRaceForRoom(io, state, { countdownMs: 0, targetText: 'Fresh race passage' });
+  const first = await roomManager.setRacerReady({ code: roomState.code, user: user1, ready: true, onMatchmakingReady: startAgain });
+  assert.equal(first.allReady, false);
+  assert.equal(first.room.status, 'waiting');
+  const second = await roomManager.setRacerReady({ code: roomState.code, user: user2, ready: true, onMatchmakingReady: startAgain });
+  assert.equal(second.allReady, true);
+  assert.notEqual(second.room.currentRaceId, String(previousRace._id));
+  assert.equal(await Race.countDocuments({ roomId: roomState.roomId }), 2);
+  assert.equal((await Race.findById(previousRace._id)).targetText, 'Previous race remains saved');
+  assert.ok(await RaceResult.findById(previousResult._id));
+  assert.equal(raceHandlers.activeRaces.size, 1);
 });
 
 test('cancels countdown on disconnect and handles reconnect without duplicate players', async () => {
@@ -219,4 +245,14 @@ test('authorizes key batches, enforces start time, and emits server-ranked race 
   assert.equal(resultEvents[0].payload.results[0].userId, 'u1');
   assert.equal(resultEvents[0].payload.results[1].place, 2);
   assert.equal(resultEvents[0].payload.results[1].userId, 'u2');
+  const winnerReport = resultEvents[0].payload.results[0];
+  assert.equal(winnerReport.typedCharacters, 2);
+  assert.equal(winnerReport.completionStatus, 'completed');
+  assert.equal(typeof winnerReport.score, 'number');
+  assert.equal(typeof winnerReport.correctCharacters, 'number');
+  assert.equal(await RaceResult.countDocuments({ raceId: new mongoose.Types.ObjectId(liveRace.raceId) }), 2);
+  const lateProgress = await raceHandlers.handleKeyBatch(io, user1, {
+    raceId: liveRace.raceId, seq: 1, keys: [{ k: 'x', t: 600 }],
+  });
+  assert.equal(lateProgress.ok, false);
 });

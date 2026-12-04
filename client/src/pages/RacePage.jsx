@@ -145,15 +145,11 @@ export function RacePage({
   const handlePlayAgain = async () => {
     setLocalError(null);
     try {
-      await leaveRoom();
-      if (!user && typeof onStartGuest === 'function') {
-        await onStartGuest();
-      }
-      const ack = await quickMatch();
-      const nextCode = ack?.room?.code;
-      navigate(nextCode ? `/race/${nextCode}` : '/race');
+      if (!room?.code) throw new Error('The previous room is no longer available.');
+      const ack = await setReady(true);
+      if (ack?.room?.code) navigate(`/race/${ack.room.code}`);
     } catch (err) {
-      setLocalError(err.message || 'Failed to queue next race.');
+      setLocalError(err.message || 'Unable to ready the room for another race.');
     }
   };
 
@@ -433,7 +429,7 @@ export function RacePage({
                 localUserId={localUserId}
                 onPlayAgain={handlePlayAgain}
                 onBackToLobby={handleLeave}
-                isActionLoading={isJoiningRoom}
+                isActionLoading={isTogglingReady}
               />
               <KeyHeatmap
                 keyStats={typing.keyStats}

@@ -212,10 +212,6 @@ const joinRoomByCode = async ({ code, user, onMatchmakingReady }) => {
     throw new Error('Room not found.');
   }
 
-  if (room.status === 'finished') {
-    throw new Error('Room has already finished.');
-  }
-
   const existingIndex = room.racers.findIndex(
     (racer) => String(racer.userId) === actor.userId
   );
@@ -230,6 +226,10 @@ const joinRoomByCode = async ({ code, user, onMatchmakingReady }) => {
       room: sanitizeRoomState(room),
       reconnected: true,
     };
+  }
+
+  if (room.status === 'finished') {
+    throw new Error('Room has already finished.');
   }
 
   if (room.status !== 'waiting' && room.status !== 'ready') {
@@ -357,7 +357,7 @@ const setRacerReady = async ({ code, user, ready = true, onMatchmakingReady, onC
     throw new Error('Room not found.');
   }
 
-  if (room.status === 'racing' || room.status === 'finished') {
+  if (room.status === 'racing') {
     throw new Error('Cannot change readiness after the race has started.');
   }
 
@@ -367,6 +367,12 @@ const setRacerReady = async ({ code, user, ready = true, onMatchmakingReady, onC
   }
 
   const nextReady = Boolean(ready);
+  if (room.status === 'finished') {
+    clearMatchmakingTimer(room.code);
+    room.status = 'waiting';
+    room.currentRaceId = null;
+    for (const racer of room.racers) racer.ready = false;
+  }
   const wasCountdown = room.status === 'countdown';
   room.racers[idx].ready = nextReady;
   room.racers[idx].connected = true;
@@ -443,7 +449,7 @@ const leaveRoom = async ({ code, user, onCountdownCancelled }) => {
 
   const wasCountdown = room.status === 'countdown' || room.status === 'ready';
 
-  if (room.status === 'waiting' || wasCountdown) {
+  if (room.status === 'waiting' || wasCountdown || room.status === 'finished') {
     room.racers.splice(racerIndex, 1);
     if (room.racers.length === 0) {
       clearMatchmakingTimer(room.code);
@@ -453,6 +459,9 @@ const leaveRoom = async ({ code, user, onCountdownCancelled }) => {
     } else {
       if (wasCountdown) {
         clearMatchmakingTimer(room.code);
+        room.status = 'waiting';
+        room.currentRaceId = null;
+      } else if (room.status === 'finished') {
         room.status = 'waiting';
         room.currentRaceId = null;
       }
@@ -480,7 +489,7 @@ const handleDisconnect = async ({ user, onRoomUpdated, onGraceExpired, onCountdo
   const actor = normalizeUser(user);
 
   const activeRooms = await Room.find({
-    status: { $in: ['waiting', 'ready', 'countdown', 'racing'] },
+    status: { $in: ['waiting', 'ready', 'countdown', 'racing', 'finished'] },
     'racers.userId': actor.userId,
   });
 
@@ -567,7 +576,7 @@ const handleReconnect = async ({ user }) => {
   const actor = normalizeUser(user);
 
   const activeRooms = await Room.find({
-    status: { $in: ['waiting', 'ready', 'countdown', 'racing'] },
+    status: { $in: ['waiting', 'ready', 'countdown', 'racing', 'finished'] },
     'racers.userId': actor.userId,
   });
 
