@@ -63,11 +63,36 @@ function createProfileStatsController(deps = {}) {
     return sendSuccess(res, data);
   });
 
+  const getMyRaceHistory = asyncHandler(async (req, res) => {
+    const data = await profileStatsService.getRaceHistory({
+      userId: resolveAuthenticatedUserId(req), requester: req.user,
+      page: req.query?.page, limit: req.query?.limit,
+    });
+    return sendSuccess(res, data);
+  });
+
+  const getMyRaceReport = asyncHandler(async (req, res) => {
+    const data = await profileStatsService.getRaceReport({
+      userId: resolveAuthenticatedUserId(req), requester: req.user, raceId: req.params?.raceId,
+    });
+    return sendSuccess(res, data);
+  });
+
+  const getMyAchievements = asyncHandler(async (req, res) => {
+    const data = await profileStatsService.getAchievements({
+      userId: resolveAuthenticatedUserId(req), requester: req.user,
+    });
+    return sendSuccess(res, { achievements: data });
+  });
+
   return {
     getMyProfileStatistics,
     getUserProfileStatistics,
     getMyTypingHeatmap,
     getUserTypingHeatmap,
+    getMyRaceHistory,
+    getMyRaceReport,
+    getMyAchievements,
   };
 }
 

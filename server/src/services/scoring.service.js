@@ -408,10 +408,16 @@ const rankRacers = (racerResults) => {
 
   validResults.sort(compareRacerResults);
 
-  return validResults.map((result, index) => ({
-    ...result,
-    placement: index + 1,
-  }));
+  let place = 0;
+  return validResults.map((result, index) => {
+    const previous = validResults[index - 1];
+    const tied = previous && Boolean(previous.isFinished) === Boolean(result.isFinished) &&
+      (result.isFinished
+        ? resolveCompletionTime(previous) === resolveCompletionTime(result) && previous.netWpm === result.netWpm && previous.accuracy === result.accuracy && previous.grossWpm === result.grossWpm
+        : previous.progress === result.progress && previous.netWpm === result.netWpm && previous.accuracy === result.accuracy);
+    if (!tied) place = index + 1;
+    return { ...result, placement: place };
+  });
 };
 
 const scoreRace = (racers, targetText = '', raceStartTimeMs = 0) => {

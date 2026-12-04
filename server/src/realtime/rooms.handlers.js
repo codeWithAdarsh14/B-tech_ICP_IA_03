@@ -1,4 +1,29 @@
 const roomManager = require('../services/room.manager');
+const Race = require('../models/Race');
+const RaceResult = require('../models/RaceResult');
+
+async function emitStoredRaceResult(socket, roomState) {
+  if (!roomState || roomState.status !== 'finished' || !roomState.currentRaceId) return;
+  const race = await Race.findById(roomState.currentRaceId).lean();
+  if (!race || race.status !== 'finished') return;
+  const rows = await RaceResult.find({ raceId: race._id, isDeleted: { $ne: true } }).sort({ placement: 1, completedAt: 1 }).lean();
+  socket.emit('race:result', {
+    raceId: String(race._id), roomCode: roomState.code,
+    endedAt: race.endedAt ? new Date(race.endedAt).getTime() : Date.now(),
+    results: rows.map((row) => ({
+      userId: String(row.userId), username: row.playerName || 'Player', avatar: row.avatar || null,
+      isGuest: Boolean(row.isGuest), place: row.placement, netWpm: row.wpm,
+      grossWpm: row.rawWpm, accuracy: row.accuracy, timeMs: row.durationMs || 0,
+      isFinished: row.status === 'completed', completionStatus: row.status,
+      completedAt: row.finishedAt || null, finishTimeMs: row.finishedAt ? new Date(row.finishedAt).getTime() : null,
+      flagged: row.isFlagged, reasons: row.flagReasons || [], score: row.score || 0,
+      typedCharacters: row.typedCharacters || 0, totalCharacters: row.typedCharacters || 0,
+      correctCharacters: row.correctCharacters || 0, incorrectCharacters: row.incorrectCharacters || 0,
+      errors: row.errorCount || 0, totalErrors: row.errorCount || 0, wordsCompleted: row.wordsTyped || 0,
+      personalBests: row.personalBests || {}, isPersonalBest: Object.values(row.personalBests || {}).some(Boolean),
+    })),
+  });
+}
 
 const emitRoomState = (io, roomState) => {
   if (!io || !roomState || !roomState.code) {
@@ -43,6 +68,8 @@ const registerRoomHandlers = (io, socket, options = {}) => {
         emitRoomState(io, roomState);
         if (roomState.status === 'countdown' || roomState.status === 'racing') {
           emitSnapshotIfActive(roomState.code);
+        } else if (roomState.status === 'finished') {
+          await emitStoredRaceResult(socket, roomState);
         }
       }
     } catch (_err) {
@@ -100,6 +127,8 @@ const registerRoomHandlers = (io, socket, options = {}) => {
       emitRoomState(io, result.room);
       if (result.reconnected && (result.room.status === 'countdown' || result.room.status === 'racing')) {
         emitSnapshotIfActive(result.room.code);
+      } else if (result.reconnected && result.room.status === 'finished') {
+        await emitStoredRaceResult(socket, result.room);
       }
       respond(ack, { ok: true, ...result });
     } catch (err) {

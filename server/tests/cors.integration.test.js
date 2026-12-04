@@ -215,7 +215,8 @@ test('Socket.IO CORS allows localhost:5174 and rejects disallowed origins', asyn
 
 test('Default backend port resolves to 5001 when PORT is unset', () => {
   const prevPort = process.env.PORT;
-  delete process.env.PORT;
+  // An empty process value prevents dotenv from reintroducing a local .env PORT.
+  process.env.PORT = '';
   delete require.cache[require.resolve('../src/config/env')];
   const freshEnv = require('../src/config/env');
   assert.equal(freshEnv.port, 5001);

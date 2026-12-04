@@ -12,6 +12,8 @@ import { HomePage } from './pages/HomePage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RacePage } from './pages/RacePage';
+import { RaceHistoryPage } from './pages/RaceHistoryPage';
+import { AchievementsPage } from './pages/AchievementsPage';
 import apiClient, {
   authApi,
   clearAuthSession,
@@ -144,6 +146,8 @@ export function App() {
           <Route path="/leaderboard" element={<LeaderboardPage user={user} />} />
           <Route path="/profile" element={<ProfilePage user={user} />} />
           <Route path="/profile/:userId" element={<ProfilePage user={user} />} />
+          <Route path="/history" element={user && !(user.isGuest || user.role === 'GUEST') ? <RaceHistoryPage /> : <Navigate to="/auth" replace />} />
+          <Route path="/achievements" element={user && !(user.isGuest || user.role === 'GUEST') ? <AchievementsPage /> : <Navigate to="/auth" replace />} />
           <Route
             path="/auth"
             element={<AuthPage user={user} onAuthSuccess={handleAuthSuccess} />}

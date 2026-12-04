@@ -52,11 +52,15 @@ function buildBaseLeaderboardPipeline({ usersCollection, start, end, speedCeilin
         _id: '$userId',
         bestWpm: { $first: '$wpm' },
         bestAccuracy: { $first: '$accuracy' },
+        highestAccuracy: { $max: '$accuracy' },
+        highestAccuracy: { $max: '$accuracy' },
         bestRawWpm: { $first: { $ifNull: ['$rawWpm', '$wpm'] } },
         achievedAt: { $first: '$effectiveDate' },
         racesCompleted: { $sum: 1 },
         averageWpm: { $avg: '$wpm' },
         averageAccuracy: { $avg: '$accuracy' },
+        totalWins: { $sum: { $cond: [{ $eq: ['$placement', 1] }, 1, 0] } },
+        totalScore: { $sum: { $ifNull: ['$score', 0] } },
       },
     },
     {
@@ -104,10 +108,15 @@ function formatLeaderboardEntry(doc, rank) {
     user: publicUser,
     bestWpm: roundTo(doc.bestWpm, 2),
     bestAccuracy: roundTo(doc.bestAccuracy, 2),
+    highestAccuracy: roundTo(doc.highestAccuracy ?? doc.bestAccuracy, 2),
+    highestAccuracy: roundTo(doc.highestAccuracy ?? doc.bestAccuracy, 2),
     bestRawWpm: roundTo(doc.bestRawWpm, 2),
     averageWpm: roundTo(doc.averageWpm, 2),
     averageAccuracy: roundTo(doc.averageAccuracy, 2),
     racesCompleted: doc.racesCompleted || 0,
+    totalRaces: doc.racesCompleted || 0,
+    totalWins: doc.totalWins || 0,
+    totalScore: doc.totalScore || 0,
     achievedAt: doc.achievedAt ? new Date(doc.achievedAt).toISOString() : null,
   };
 }
@@ -190,7 +199,7 @@ function createLeaderboardService(deps = {}) {
     };
   }
 
-  async function queryLeaderboard({ scope, date, page, limit, userId }) {
+  async function queryLeaderboard({ scope, date, page, limit, userId, search }) {
     const { RaceResult, usersCollection, speedCeilingWpm } = getDependencies();
     const pagination = parsePagination({ page, limit });
     const dayBounds = scope === 'daily' ? getUtcDayBounds(date) : null;
@@ -201,6 +210,11 @@ function createLeaderboardService(deps = {}) {
       end: dayBounds ? dayBounds.end : null,
       speedCeilingWpm,
     });
+    const normalizedSearch = typeof search === 'string' ? search.trim().slice(0, 40) : '';
+    if (normalizedSearch) {
+      const safeSearch = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      basePipeline.push({ $match: { 'user.username': { $regex: safeSearch, $options: 'i' } } });
+    }
 
     const [facetResult] = await RaceResult.aggregate([
       ...basePipeline,
@@ -262,6 +276,7 @@ function createLeaderboardService(deps = {}) {
       page: options.page,
       limit: options.limit,
       userId: options.userId,
+      search: options.search,
     });
   }
 
@@ -271,6 +286,7 @@ function createLeaderboardService(deps = {}) {
       page: options.page,
       limit: options.limit,
       userId: options.userId,
+      search: options.search,
     });
   }
 

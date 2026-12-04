@@ -87,6 +87,8 @@ export function Navbar({
           >
             Profile
           </NavLink>
+          {!isGuest && user && <NavLink to="/history" className={({ isActive }) => `tr-nav-link ${isActive ? 'is-active' : ''}`} onClick={closeMenu}>Race History</NavLink>}
+          {!isGuest && user && <NavLink to="/achievements" className={({ isActive }) => `tr-nav-link ${isActive ? 'is-active' : ''}`} onClick={closeMenu}>Achievements</NavLink>}
           {isAdmin && (
             <NavLink
               to="/admin"

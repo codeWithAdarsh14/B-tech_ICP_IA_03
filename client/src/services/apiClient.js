@@ -301,14 +301,14 @@ export const authApi = {
 };
 
 export const leaderboardApi = {
-  async getDaily({ date, page = 1, limit = 20, userId } = {}) {
-    const qs = buildQueryString({ date, page, limit, userId });
+  async getDaily({ date, page = 1, limit = 20, userId, search } = {}) {
+    const qs = buildQueryString({ date, page, limit, userId, search });
     const res = await apiClient.get(`/api/leaderboards/daily${qs}`);
     return unwrapData(res.data);
   },
 
-  async getAllTime({ page = 1, limit = 20, userId } = {}) {
-    const qs = buildQueryString({ page, limit, userId });
+  async getAllTime({ page = 1, limit = 20, userId, search } = {}) {
+    const qs = buildQueryString({ page, limit, userId, search });
     const res = await apiClient.get(`/api/leaderboards/all-time${qs}`);
     return unwrapData(res.data);
   },
@@ -328,6 +328,22 @@ export const statsApi = {
   async getMyHeatmap({ days = 180, startDate, endDate, timezone } = {}) {
     const qs = buildQueryString({ days, startDate, endDate, timezone });
     const res = await apiClient.get(`/api/stats/me/heatmap${qs}`);
+    return unwrapData(res.data);
+  },
+
+  async getMyRaceHistory({ page = 1, limit = 20 } = {}) {
+    const qs = buildQueryString({ page, limit });
+    const res = await apiClient.get(`/api/stats/me/history${qs}`);
+    return unwrapData(res.data);
+  },
+
+  async getMyRaceReport(raceId) {
+    const res = await apiClient.get(`/api/stats/me/races/${encodeURIComponent(raceId)}`);
+    return unwrapData(res.data);
+  },
+
+  async getMyAchievements() {
+    const res = await apiClient.get('/api/stats/me/achievements');
     return unwrapData(res.data);
   },
 

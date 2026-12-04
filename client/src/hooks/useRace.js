@@ -158,6 +158,13 @@ export function useRace({ user = null, autoConnect = false } = {}) {
 
       if (roomState.status === 'waiting' || roomState.status === 'ready') {
         setRacePhase((prevPhase) => {
+          if (prevPhase === 'finished') {
+            setRace(null);
+            setResultsPayload(null);
+            setProgressByUser({});
+            setCountdownMsLeft(0);
+            return 'lobby';
+          }
           if (prevPhase === 'countdown') {
             setRace(null);
             setCountdownMsLeft(0);

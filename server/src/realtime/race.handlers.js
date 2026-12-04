@@ -4,6 +4,9 @@ const Room = require('../models/Room');
 const Keystroke = require('../models/Keystroke');
 const RaceResult = require('../models/RaceResult');
 const Flag = require('../models/Flag');
+const User = require('../models/User');
+const Achievement = require('../models/Achievement');
+const { unlockRaceAchievements } = require('../services/achievement.service');
 const scoringService = require('../services/scoring.service');
 const anticheatService = require('../services/anticheat.service');
 
@@ -72,6 +75,20 @@ const clearRaceTimers = (raceState) => {
     clearTimeout(raceState.graceTimer);
     raceState.graceTimer = null;
   }
+  if (raceState.raceDurationTimer) {
+    clearTimeout(raceState.raceDurationTimer);
+    raceState.raceDurationTimer = null;
+  }
+};
+
+const scheduleRaceDurationLimit = (io, raceState) => {
+  if (raceState.raceDurationTimer) clearTimeout(raceState.raceDurationTimer);
+  raceState.raceDurationTimer = setTimeout(() => {
+    raceState.raceDurationTimer = null;
+    if (raceState.status === 'racing' && !raceState.finalizing) {
+      void scheduleRaceCompletion(io, raceState.raceId, true);
+    }
+  }, 120000);
 };
 
 const clearAllRaceTimers = () => {
@@ -131,7 +148,7 @@ const sanitizeKeyBatchPayload = (payload) => {
 };
 
 const broadcastDirtyProgress = (io, raceState) => {
-  if (!io || !raceState || raceState.status === 'finished') {
+  if (!io || !raceState || raceState.status === 'finished' || raceState.status === 'finishing') {
     return;
   }
 
@@ -209,6 +226,12 @@ const finalizeRace = async (io, raceId) => {
     });
 
     const finishedAtDate = scored.isFinished && scored.finishTimeMs ? new Date(scored.finishTimeMs) : null;
+    const score = scored.isFinished && !antiCheat.isFlagged
+      ? Math.max(0, Math.round(scored.netWpm * 10 + scored.accuracy + (scored.placement === 1 ? 100 : scored.placement === 2 ? 50 : scored.placement === 3 ? 25 : 0)))
+      : 0;
+    const correctCharacters = Math.min(scored.typedChars, scored.correctKeystrokes);
+    const incorrectCharacters = Math.max(0, scored.typedChars - correctCharacters);
+    const passageKey = raceState.textId ? `text:${raceState.textId}` : `text:${raceState.targetText}`;
 
     persistedResults.push({
       userId: scored.racerId,
@@ -220,6 +243,18 @@ const finalizeRace = async (io, raceId) => {
       isFlagged: antiCheat.isFlagged,
       suspiciousScore: antiCheat.suspiciousScore,
       flagReasons: antiCheat.reasons,
+      score,
+      correctCharacters,
+      incorrectCharacters,
+      passageKey,
+      playerName: racer ? racer.username : 'Player',
+      isGuest: Boolean(racer && racer.isGuest),
+      avatar: null,
+      typedCharacters: scored.typedChars,
+      wordsCompleted: scored.isFinished ? raceState.targetText.trim().split(/\s+/).filter(Boolean).length : Math.floor(scored.typedChars / 5),
+      errorCount: scored.uncorrectedErrors,
+      durationMs: scored.durationMs,
+      status: scored.isFinished ? 'completed' : 'abandoned',
     });
 
     emittedResults.push({
@@ -235,6 +270,20 @@ const finalizeRace = async (io, raceId) => {
       flagged: antiCheat.isFlagged,
       reasons: antiCheat.reasons,
       suspiciousScore: antiCheat.suspiciousScore,
+      avatar: null,
+      typedCharacters: scored.typedChars,
+      totalCharacters: scored.typedChars,
+      correctCharacters,
+      incorrectCharacters,
+      errors: scored.uncorrectedErrors,
+      totalErrors: scored.uncorrectedErrors,
+      wordsCompleted: Math.floor(correctCharacters / 5),
+      completionStatus: scored.isFinished ? 'completed' : 'did-not-finish',
+      completedAt: finishedAtDate ? finishedAtDate.toISOString() : null,
+      finishTimeMs: scored.finishTimeMs,
+      score,
+      personalBests: {},
+      newAchievements: [],
     });
   }
 
@@ -247,6 +296,14 @@ const finalizeRace = async (io, raceId) => {
       ? new mongoose.Types.ObjectId(String(raceState.raceId))
       : raceState.raceId;
 
+    const userObjectIds = racerEntries
+      .filter((racer) => !racer.isGuest && mongoose.isValidObjectId(racer.userId))
+      .map((racer) => new mongoose.Types.ObjectId(racer.userId));
+    const accounts = userObjectIds.length
+      ? await User.find({ _id: { $in: userObjectIds } }).select('username avatar').lean()
+      : [];
+    const accountById = new Map(accounts.map((account) => [String(account._id), account]));
+
     for (let i = 0; i < rankedScores.length; i += 1) {
       const scored = rankedScores[i];
       const persisted = persistedResults[i];
@@ -255,6 +312,28 @@ const finalizeRace = async (io, raceId) => {
         ? new mongoose.Types.ObjectId(rawUserId)
         : rawUserId;
 
+      const racer = raceState.racers.get(rawUserId);
+      const account = accountById.get(rawUserId);
+      const previous = racer && !racer.isGuest && mongoose.isValidObjectId(rawUserId)
+        ? await RaceResult.find({ userId: dbUserId, raceId: { $ne: dbRaceId }, completed: true, isDeleted: { $ne: true }, isFlagged: { $ne: true }, disqualified: { $ne: true } })
+            .select('wpm rawWpm accuracy durationMs passageKey score').lean()
+        : [];
+      const personalBests = {
+        netWpm: scored.isFinished && scored.netWpm > Math.max(0, ...previous.map((row) => Number(row.wpm) || 0)),
+        rawWpm: scored.isFinished && scored.grossWpm > Math.max(0, ...previous.map((row) => Number(row.rawWpm) || 0)),
+        accuracy: scored.isFinished && scored.accuracy > Math.max(0, ...previous.map((row) => Number(row.accuracy) || 0)),
+        passageTime: scored.isFinished && scored.durationMs > 0 && scored.durationMs < Math.min(Infinity, ...previous.filter((row) => row.passageKey === persisted.passageKey && row.durationMs > 0).map((row) => row.durationMs)),
+        score: scored.isFinished && persisted.score > Math.max(0, ...previous.map((row) => Number(row.score) || 0)),
+      };
+      const emitted = emittedResults[i];
+      emitted.username = (account && account.username) || emitted.username;
+      emitted.avatar = account ? account.avatar : null;
+      emitted.personalBests = personalBests;
+      emitted.isPersonalBest = Object.values(personalBests).some(Boolean);
+      emitted.wordsCompleted = scored.isFinished ? targetWordsCount : Math.floor(persisted.correctCharacters / 5);
+      persisted.playerName = emitted.username;
+      persisted.avatar = emitted.avatar;
+
       const raceResult = await RaceResult.findOneAndUpdate(
         { raceId: dbRaceId, userId: dbUserId },
         {
@@ -262,13 +341,30 @@ const finalizeRace = async (io, raceId) => {
             wpm: scored.netWpm,
             rawWpm: scored.grossWpm,
             accuracy: scored.accuracy,
-            wordsTyped: scored.isFinished ? targetWordsCount : 0,
-            charactersTyped: scored.isFinished ? targetCharsCount : 0,
+            wordsTyped: scored.isFinished ? targetWordsCount : Math.floor(scored.typedChars / 5),
+            charactersTyped: scored.typedChars,
             durationMs: scored.durationMs,
+            roomId: raceState.roomId,
+            roomCode: raceState.roomCode,
+            playerName: emitted.username,
+            avatar: emitted.avatar,
+            isGuest: Boolean(racer && racer.isGuest),
+            textId: raceState.textId || null,
+            passageKey: persisted.passageKey,
+            placement: scored.placement,
+            score: persisted.score,
+            typedCharacters: scored.typedChars,
+            wordsCompleted: emitted.wordsCompleted,
+            correctCharacters: persisted.correctCharacters,
+            incorrectCharacters: persisted.incorrectCharacters,
+            errorCount: scored.uncorrectedErrors,
+            personalBests,
             status: scored.isFinished ? 'completed' : 'abandoned',
             completed: Boolean(scored.isFinished),
             isFlagged: Boolean(persisted.isFlagged),
             disqualified: Boolean(persisted.isFlagged),
+            flagReasons: persisted.flagReasons || [],
+            finishedAt: persisted.finishedAt,
             completedAt: persisted.finishedAt || new Date(now),
           },
           $setOnInsert: { raceId: dbRaceId, userId: dbUserId },
@@ -277,6 +373,20 @@ const finalizeRace = async (io, raceId) => {
       );
 
       if (!raceResult) throw new Error('Race result write returned no document');
+
+      if (racer && !racer.isGuest && mongoose.isValidObjectId(rawUserId) && scored.isFinished && !persisted.isFlagged) {
+        const newlyUnlocked = await unlockRaceAchievements({
+          userId: dbUserId,
+          raceId: dbRaceId,
+          RaceResult,
+          Achievement,
+        });
+        raceState.unlockedAchievements = raceState.unlockedAchievements || new Map();
+        const remembered = raceState.unlockedAchievements.get(rawUserId) || [];
+        const merged = new Map([...remembered, ...newlyUnlocked].map((item) => [item.key, item]));
+        raceState.unlockedAchievements.set(rawUserId, Array.from(merged.values()));
+        emitted.newAchievements = raceState.unlockedAchievements.get(rawUserId);
+      }
 
       if (persisted.isFlagged) {
         await Flag.findOneAndUpdate(
@@ -515,8 +625,8 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
 
   const raceDoc = await Race.create({
     roomId: roomState.roomId,
-    textId: options.textId ?? null,
     targetText,
+    textId: options.textId || null,
     status: countdownMs === 0 ? 'racing' : 'countdown',
     startedAt: new Date(startAt),
     durationLimitSeconds: 120,
@@ -565,6 +675,7 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
     roomId: String(roomState.roomId),
     roomCode: roomState.code,
     targetText,
+    textId: options.textId || null,
     startAt,
     countdownMs,
     status: countdownMs === 0 ? 'racing' : 'countdown',
@@ -573,6 +684,7 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
     progressInterval: null,
     firstFinisherTimer: null,
     graceTimer: null,
+    raceDurationTimer: null,
     finalizing: false,
     onRaceFinished: options.onRaceFinished || null,
   };
@@ -586,6 +698,7 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
         return;
       }
       raceState.status = 'racing';
+      scheduleRaceDurationLimit(io, raceState);
       try {
         await Race.findByIdAndUpdate(raceId, { status: 'racing' });
         await Room.findOneAndUpdate({ code: raceState.roomCode }, { status: 'racing' });
@@ -594,6 +707,8 @@ const startRaceForRoom = async (io, roomState, options = {}) => {
       }
     }, countdownMs);
   }
+
+  if (countdownMs === 0) scheduleRaceDurationLimit(io, raceState);
 
   raceState.progressInterval = setInterval(() => {
     broadcastDirtyProgress(io, raceState);
@@ -629,7 +744,7 @@ const handleKeyBatch = async (io, user, payload, ack) => {
       throw new Error('Active race not found.');
     }
 
-    if (raceState.status === 'finished' || raceState.finalizing) {
+    if (raceState.status === 'finished' || raceState.status === 'finishing' || raceState.finalizing) {
       throw new Error('Race has already finished.');
     }
 
@@ -757,7 +872,7 @@ const registerRaceHandlers = (io, socket, options = {}) => {
     try {
       const actor = normalizeSocketUser(socket.user);
       const raceState = activeRaces.get(String(payload.raceId || '').trim());
-      if (!raceState || raceState.status === 'finished') {
+      if (!raceState || raceState.status === 'finished' || raceState.status === 'finishing' || raceState.finalizing) {
         return;
       }
       const racer = raceState.racers.get(actor.userId);

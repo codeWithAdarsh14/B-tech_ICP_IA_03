@@ -17,7 +17,7 @@ function createLeaderboardController(deps = {}) {
   }
 
   const getDailyLeaderboard = asyncHandler(async (req, res) => {
-    const { date, page, limit } = req.query || {};
+    const { date, page, limit, search } = req.query || {};
     const userId = extractUserId(req);
 
     const data = await leaderboardService.getDailyLeaderboard({
@@ -25,19 +25,21 @@ function createLeaderboardController(deps = {}) {
       page,
       limit,
       userId,
+      search,
     });
 
     return sendSuccess(res, data);
   });
 
   const getAllTimeLeaderboard = asyncHandler(async (req, res) => {
-    const { page, limit } = req.query || {};
+    const { page, limit, search } = req.query || {};
     const userId = extractUserId(req);
 
     const data = await leaderboardService.getAllTimeLeaderboard({
       page,
       limit,
       userId,
+      search,
     });
 
     return sendSuccess(res, data);
