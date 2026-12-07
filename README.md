@@ -58,7 +58,7 @@ TypeRace combines live multiplayer typing races with server-side score calculati
 |---|---|
 | Frontend deployment |https://b-tech-icp-ia-03.vercel.app/|
 | Backend deployment | https://b-tech-icp-ia-03-1.onrender.com |
-| Demo video | Not available |
+| Demo video | https://github.com/user-attachments/assets/94e10a48-9642-4379-90d0-1ba0a541e56a |
 
 ## 4. Tech Stack
 
